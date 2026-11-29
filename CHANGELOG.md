@@ -1,5 +1,11 @@
 # Changelog
 
+## v17.16.1 (2026-11-29)
+
+### Fix
+
+- **deps**: update pragmatiks-sdk to v35.0.0
+
 ## v17.16.0 (2026-11-26)
 
 ### Feat
