@@ -1,5 +1,12 @@
 # Changelog
 
+## v17.16.2 (2026-11-29)
+
+### Refactor
+
+- name the completion client helper for its I/O (PRA-1061)
+- drop habitual leading underscores (PRA-1061)
+
 ## v17.16.1 (2026-11-29)
 
 ### Fix
