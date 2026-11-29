@@ -46,7 +46,7 @@ _STATUS_COLORS: dict[str, str] = {
 }
 
 
-def _format_status(status: str) -> str:
+def format_status(status: str) -> str:
     """Wrap a lifecycle status string in Rich colour markup.
 
     Args:
@@ -59,7 +59,7 @@ def _format_status(status: str) -> str:
     return f"[{color}]{escape(status)}[/{color}]"
 
 
-def _print_organization_panel(organization: Organization) -> None:
+def print_organization_panel(organization: Organization) -> None:
     """Render the caller's organization as a labelled key/value list.
 
     Args:
@@ -71,7 +71,7 @@ def _print_organization_panel(organization: Organization) -> None:
     console.print(f"  ID:      [cyan]{escape(organization.organization_id)}[/cyan]")
     console.print(f"  Name:    [cyan]{escape(organization.name)}[/cyan]")
     console.print(f"  Slug:    [cyan]{escape(organization.slug)}[/cyan]")
-    console.print(f"  Status:  {_format_status(organization.status.value)}")
+    console.print(f"  Status:  {format_status(organization.status.value)}")
     console.print(f"  Created: [dim]{organization.created_at.isoformat()}[/dim]")
     console.print(f"  Updated: [dim]{organization.updated_at.isoformat()}[/dim]")
 
@@ -99,7 +99,7 @@ def show_me(
     organization = client.get_current_organization()
 
     if output == OutputFormat.TABLE:
-        _print_organization_panel(organization)
+        print_organization_panel(organization)
         return
 
     output_data(organization.model_dump(mode="json"), output)
@@ -132,7 +132,7 @@ def show_status(
         console.print()
         console.print("[bold]Organization Status[/bold]")
         console.print()
-        console.print(f"  Status: {_format_status(status_value)}")
+        console.print(f"  Status: {format_status(status_value)}")
         return
 
     output_data({"status": status_value}, output)

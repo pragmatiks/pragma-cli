@@ -35,7 +35,7 @@ class UnknownContextError(ValueError):
         )
 
 
-def _get_config_dir() -> Path:
+def resolve_config_dir() -> Path:
     """Get the configuration directory following XDG Base Directory specification.
 
     Returns:
@@ -47,7 +47,7 @@ def _get_config_dir() -> Path:
     return Path.home() / ".config" / "pragma"
 
 
-CONFIG_DIR = _get_config_dir()
+CONFIG_DIR = resolve_config_dir()
 CONFIG_PATH = CONFIG_DIR / "config"
 CONFIG_LOCK_PATH = CONFIG_DIR / "config.lock"
 CREDENTIALS_FILE = CONFIG_DIR / "credentials"
@@ -83,7 +83,7 @@ class PragmaConfig(BaseModel):
     contexts: dict[str, ContextConfig]
 
 
-def _default_config() -> PragmaConfig:
+def default_config() -> PragmaConfig:
     """Return the built-in default config used when no file exists.
 
     Returns:
@@ -95,7 +95,7 @@ def _default_config() -> PragmaConfig:
     )
 
 
-def _parse_config_text(text: str) -> PragmaConfig:
+def parse_config_text(text: str) -> PragmaConfig:
     """Parse raw YAML into a validated PragmaConfig.
 
     Args:
@@ -118,7 +118,7 @@ def _parse_config_text(text: str) -> PragmaConfig:
         raise MalformedConfigError(f"config file at {CONFIG_PATH} is malformed: {e}") from e
 
 
-def _validate_lock_fd(fd: int) -> None:
+def validate_lock_fd(fd: int) -> None:
     """Validate that ``fd`` refers to a regular file and close it on failure.
 
     Args:
@@ -144,7 +144,7 @@ def _validate_lock_fd(fd: int) -> None:
         )
 
 
-def _open_lock_file_for_write() -> int:
+def open_lock_file_for_write() -> int:
     """Open the config lock file for writing, creating it if missing.
 
     Uses ``O_NOFOLLOW`` so an attacker cannot point ``config.lock`` at
@@ -165,11 +165,11 @@ def _open_lock_file_for_write() -> int:
         os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
         0o600,
     )
-    _validate_lock_fd(fd)
+    validate_lock_fd(fd)
     return fd
 
 
-def _open_lock_file_for_read() -> int:
+def open_lock_file_for_read() -> int:
     """Open an existing config lock file for a shared read lock.
 
     Deliberately omits ``O_CREAT`` so the read path never writes to
@@ -191,12 +191,12 @@ def _open_lock_file_for_read() -> int:
         CONFIG_LOCK_PATH,
         os.O_RDONLY | os.O_NOFOLLOW,
     )
-    _validate_lock_fd(fd)
+    validate_lock_fd(fd)
     return fd
 
 
 @contextmanager
-def _config_lock(exclusive: bool) -> Iterator[None]:
+def config_lock(exclusive: bool) -> Iterator[None]:
     """Acquire an advisory lock on the config lock file.
 
     Uses ``fcntl.flock`` on a sibling lock file opened with
@@ -224,10 +224,10 @@ def _config_lock(exclusive: bool) -> Iterator[None]:
     """
     if exclusive:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        fd = _open_lock_file_for_write()
+        fd = open_lock_file_for_write()
     else:
         try:
-            fd = _open_lock_file_for_read()
+            fd = open_lock_file_for_read()
         except FileNotFoundError:
             yield
             return
@@ -244,7 +244,7 @@ def _config_lock(exclusive: bool) -> Iterator[None]:
         lock_handle.close()
 
 
-def _atomic_write(text: str) -> None:
+def atomic_write(text: str) -> None:
     """Atomically replace the config file with ``text``.
 
     Writes to a sibling tempfile, fsyncs the tempfile, atomically
@@ -278,10 +278,10 @@ def _atomic_write(text: str) -> None:
             pass
         raise
 
-    _fsync_directory(CONFIG_DIR)
+    fsync_directory(CONFIG_DIR)
 
 
-def _fsync_directory(directory: Path) -> None:
+def fsync_directory(directory: Path) -> None:
     """Flush a directory's metadata so a rename is durable on crash.
 
     Opens the directory with ``O_RDONLY | O_DIRECTORY`` and calls
@@ -321,14 +321,14 @@ def load_config() -> PragmaConfig:
         MalformedConfigError: If the config file exists but is corrupted.
     """  # noqa: DOC502
     if not CONFIG_DIR.exists() or not CONFIG_PATH.exists():
-        return _default_config()
+        return default_config()
 
-    with _config_lock(exclusive=False):
+    with config_lock(exclusive=False):
         if not CONFIG_PATH.exists():
-            return _default_config()
+            return default_config()
         text = CONFIG_PATH.read_text()
 
-    return _parse_config_text(text)
+    return parse_config_text(text)
 
 
 def save_config(config: PragmaConfig) -> None:
@@ -338,8 +338,8 @@ def save_config(config: PragmaConfig) -> None:
         config: Config to persist.
     """
     text = yaml.safe_dump(config.model_dump())
-    with _config_lock(exclusive=True):
-        _atomic_write(text)
+    with config_lock(exclusive=True):
+        atomic_write(text)
 
 
 @contextmanager
@@ -357,16 +357,16 @@ def update_config() -> Iterator[PragmaConfig]:
     Raises:
         MalformedConfigError: If the existing file is corrupted.
     """  # noqa: DOC502
-    with _config_lock(exclusive=True):
+    with config_lock(exclusive=True):
         if CONFIG_PATH.exists():
             text = CONFIG_PATH.read_text()
-            config = _parse_config_text(text) if text.strip() else _default_config()
+            config = parse_config_text(text) if text.strip() else default_config()
         else:
-            config = _default_config()
+            config = default_config()
 
         yield config
 
-        _atomic_write(yaml.safe_dump(config.model_dump()))
+        atomic_write(yaml.safe_dump(config.model_dump()))
 
 
 def get_current_context(context_name: str | None = None) -> tuple[str, ContextConfig]:

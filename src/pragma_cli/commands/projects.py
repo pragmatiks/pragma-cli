@@ -39,7 +39,7 @@ _MAX_DISPLAYED_RESOURCES = 20
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _sanitize_display(value: str) -> str:
+def sanitize_display(value: str) -> str:
     """Make a server-supplied string safe to render via Rich.
 
     Escapes Rich markup syntax (so ``[red]...[/red]`` from the API prints
@@ -57,7 +57,7 @@ def _sanitize_display(value: str) -> str:
     return escape(_CONTROL_CHARS_RE.sub("", value))
 
 
-def _print_projects_table(projects: list[dict]) -> None:
+def print_projects_table(projects: list[dict]) -> None:
     """Render projects in a table.
 
     Args:
@@ -80,7 +80,7 @@ def _print_projects_table(projects: list[dict]) -> None:
     console.print(table)
 
 
-def _print_project_detail(projects: list[dict]) -> None:
+def print_project_detail(projects: list[dict]) -> None:
     """Render a single project as key-value rows.
 
     Args:
@@ -101,7 +101,7 @@ def _print_project_detail(projects: list[dict]) -> None:
     console.print(table)
 
 
-def _project_payload(project: Project) -> dict:
+def project_payload(project: Project) -> dict:
     """Convert a project model to JSON-safe CLI output data.
 
     Args:
@@ -113,7 +113,7 @@ def _project_payload(project: Project) -> dict:
     return project.model_dump(mode="json")
 
 
-def _active_context_name(ctx: typer.Context) -> str:
+def active_context_name(ctx: typer.Context) -> str:
     """Return the resolved context name for the active CLI invocation.
 
     Honors the global ``--context``/``-c`` flag by reading the value the
@@ -129,7 +129,7 @@ def _active_context_name(ctx: typer.Context) -> str:
     return extract_context_name(ctx) or load_config().current_context
 
 
-def _current_context_config(ctx: typer.Context) -> tuple[str, ContextConfig]:
+def current_context_config(ctx: typer.Context) -> tuple[str, ContextConfig]:
     """Return the active context and its config object.
 
     Args:
@@ -141,7 +141,7 @@ def _current_context_config(ctx: typer.Context) -> tuple[str, ContextConfig]:
     Raises:
         UnknownContextError: If the context is not in the configuration.
     """  # noqa: DOC502
-    context_name = _active_context_name(ctx)
+    context_name = active_context_name(ctx)
     return context_name, select_context(load_config(), context_name)
 
 
@@ -156,7 +156,7 @@ def list_projects(
         console.print("[dim]No projects found.[/dim]")
         return
 
-    output_data([_project_payload(project) for project in projects], output, table_renderer=_print_projects_table)
+    output_data([project_payload(project) for project in projects], output, table_renderer=print_projects_table)
 
 
 @app.command("get")
@@ -166,7 +166,7 @@ def get_project(
 ) -> None:
     """Get a project by ID."""
     project = get_client().get_project(project_id)
-    output_data([_project_payload(project)], output, table_renderer=_print_project_detail)
+    output_data([project_payload(project)], output, table_renderer=print_project_detail)
 
 
 @app.command("create")
@@ -188,7 +188,7 @@ def update_project(
     console.print(f"[green]Updated project:[/green] {escape(project.name)} ({escape(project.project_id)})")
 
 
-def _print_orphan_warning(name: str) -> None:
+def print_orphan_warning(name: str) -> None:
     """Warn the caller that ``--orphan-resources`` leaves real infrastructure running.
 
     Args:
@@ -208,7 +208,7 @@ def _print_orphan_warning(name: str) -> None:
     error_console.print()
 
 
-def _print_project_has_resources(error: ProjectHasResourcesError, *, orphan_already_requested: bool) -> None:
+def print_project_has_resources(error: ProjectHasResourcesError, *, orphan_already_requested: bool) -> None:
     """Render the ``ProjectHasResourcesError`` as a user-friendly CLI message.
 
     Server-supplied fields (``project_id``, each entry in ``resources``) are
@@ -222,7 +222,7 @@ def _print_project_has_resources(error: ProjectHasResourcesError, *, orphan_alre
         orphan_already_requested: Whether the caller already passed
             ``--orphan-resources``. Suppresses the flag suggestion when True.
     """
-    safe_project_id = _sanitize_display(error.project_id)
+    safe_project_id = sanitize_display(error.project_id)
     error_console.print(
         f"[red]Error:[/red] Project [bold]{safe_project_id}[/bold] still contains {error.resource_count} resource(s)."
     )
@@ -237,7 +237,7 @@ def _print_project_has_resources(error: ProjectHasResourcesError, *, orphan_alre
             error_console.print("[dim]Resources:[/dim]")
 
         for resource_id in display_resources:
-            error_console.print(f"  [cyan]{_sanitize_display(resource_id)}[/cyan]")
+            error_console.print(f"  [cyan]{sanitize_display(resource_id)}[/cyan]")
 
     error_console.print()
 
@@ -310,7 +310,7 @@ def delete_project(
     project = client.get_project(project_id)
 
     if orphan_resources and not yes:
-        _print_orphan_warning(project.name)
+        print_orphan_warning(project.name)
 
     confirmation = confirm if confirm is not None else typer.prompt("Type the project name to confirm deletion: ")
 
@@ -327,7 +327,7 @@ def delete_project(
             DeleteProjectRequest(confirmation=confirmation, orphan_resources=orphan_resources),
         )
     except ProjectHasResourcesError as error:
-        _print_project_has_resources(error, orphan_already_requested=orphan_resources)
+        print_project_has_resources(error, orphan_already_requested=orphan_resources)
         raise typer.Exit(FAILURE_EXIT_CODE) from error
 
     if orphan_resources:
@@ -353,7 +353,7 @@ def use_project(
     Raises:
         UnknownContextError: If the active context is not in the configuration.
     """  # noqa: DOC502
-    context_name = _active_context_name(ctx)
+    context_name = active_context_name(ctx)
 
     with update_config() as config:
         select_context(config, context_name).project = project_id
@@ -377,7 +377,7 @@ def current_project(
     Raises:
         UnknownContextError: If the context is not in the configuration.
     """  # noqa: DOC502
-    context_name, context_config = _current_context_config(ctx)
+    context_name, context_config = current_context_config(ctx)
     effective = resolve_effective_project(ctx)
 
     payload = {

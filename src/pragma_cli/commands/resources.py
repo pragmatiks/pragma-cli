@@ -142,12 +142,12 @@ class _ScopedResourcePayload(BaseModel):
     name: str
 
 
-def _project_client(ctx: typer.Context):
+def project_client(ctx: typer.Context):
     """Return a project-scoped SDK handle for the active project."""
     return get_client().project(resolve_project(ctx))
 
 
-def _resource_payload(resource: dict[str, Any], project_id: str) -> _ScopedResourcePayload:
+def resource_payload(resource: dict[str, Any], project_id: str) -> _ScopedResourcePayload:
     """Inject project context into a resource document before submission.
 
     Args:
@@ -210,7 +210,7 @@ class _SchemaCache:
 
     def __init__(self) -> None:
         """Initialize an empty cache."""
-        self._by_provider: dict[str, dict[str, dict[str, Any]] | None] = {}
+        self.by_provider: dict[str, dict[str, dict[str, Any]] | None] = {}
 
     def config_schema(self, provider: str, resource_type: str) -> dict[str, Any] | None:
         """Return the JSON schema for ``(provider, resource_type)``, or None.
@@ -230,16 +230,16 @@ class _SchemaCache:
                 status but 404.
             httpx.TransportError: If the API cannot be reached.
         """  # noqa: DOC502
-        if provider not in self._by_provider:
-            self._by_provider[provider] = self._fetch(provider)
+        if provider not in self.by_provider:
+            self.by_provider[provider] = self.fetch(provider)
 
-        cached = self._by_provider[provider]
+        cached = self.by_provider[provider]
         if cached is None:
             return None
 
         return cached.get(resource_type)
 
-    def _fetch(self, provider: str) -> dict[str, dict[str, Any]] | None:
+    def fetch(self, provider: str) -> dict[str, dict[str, Any]] | None:
         """Fetch and index schemas for a single provider.
 
         Args:
@@ -270,7 +270,7 @@ class _SchemaCache:
         return indexed
 
 
-def _validate_config_against_schema(config: Any, schema: dict[str, Any]) -> str | None:
+def validate_config_against_schema(config: Any, schema: dict[str, Any]) -> str | None:
     """Validate a resource config dict against a JSON schema.
 
     Args:
@@ -360,7 +360,7 @@ ResourceIdArgument = Annotated[
 """Positional ``org/provider/resource/name`` resource ID argument, checked by ``validate_resource_id``."""
 
 
-def _format_operation_error(error: httpx.HTTPError | ProjectMismatchError) -> str:
+def format_operation_error(error: httpx.HTTPError | ProjectMismatchError) -> str:
     """Render an apply failure that is not an API error response into one line.
 
     Args:
@@ -381,7 +381,7 @@ def _format_operation_error(error: httpx.HTTPError | ProjectMismatchError) -> st
     return f"{type(error).__name__}: {error}"
 
 
-def _read_file_reference(path_str: str, base_dir: Path) -> tuple[Path, bytes]:
+def inline_file_reference(path_str: str, base_dir: Path) -> tuple[Path, bytes]:
     """Read a ``@path`` reference inlined into a resource's config, through one descriptor.
 
     Opens the file under :func:`open_file_reference`'s rules and reads
@@ -436,7 +436,7 @@ def _read_file_reference(path_str: str, base_dir: Path) -> tuple[Path, bytes]:
     return opened.path, b"".join(chunks)
 
 
-def _plan_resource_file_references(resource: dict, base_dir: Path) -> tuple[dict, PlannedFileUpload | None]:
+def plan_resource_file_references(resource: dict, base_dir: Path) -> tuple[dict, PlannedFileUpload | None]:
     """Prepare a resource document for submission without side effects.
 
     For pragma/file resources with an @path reference, checks the
@@ -469,13 +469,13 @@ def _plan_resource_file_references(resource: dict, base_dir: Path) -> tuple[dict
     config = resource.get("config")
     if config and isinstance(config, dict):
         resolved_resource = resource.copy()
-        resolved_resource["config"] = _resolve_at_references_pure(config, base_dir)
+        resolved_resource["config"] = resolve_at_references_pure(config, base_dir)
         return resolved_resource, None
 
     return resource, None
 
 
-def _resolve_at_references_pure(value: object, base_dir: Path) -> object:
+def resolve_at_references_pure(value: object, base_dir: Path) -> object:
     """Side-effect-free recursive ``@path`` resolver.
 
     Raises ``ValueError`` for any path that escapes the manifest
@@ -497,14 +497,14 @@ def _resolve_at_references_pure(value: object, base_dir: Path) -> object:
             escapes the manifest directory, or is not valid UTF-8.
     """
     if isinstance(value, dict):
-        return {k: _resolve_at_references_pure(v, base_dir) for k, v in value.items()}
+        return {k: resolve_at_references_pure(v, base_dir) for k, v in value.items()}
 
     if isinstance(value, list):
-        return [_resolve_at_references_pure(item, base_dir) for item in value]
+        return [resolve_at_references_pure(item, base_dir) for item in value]
 
     if isinstance(value, str) and value.startswith("@"):
         path_str = value[1:]
-        _, file_bytes = _read_file_reference(path_str, base_dir)
+        _, file_bytes = inline_file_reference(path_str, base_dir)
         try:
             return file_bytes.decode("utf-8")
         except UnicodeDecodeError as e:
@@ -540,7 +540,7 @@ def format_resource_state(resource: dict) -> str:
     return state
 
 
-def _print_resource_schemas_table(types: list[dict]) -> None:
+def print_resource_schemas_table(types: list[dict]) -> None:
     """Print resource schemas in a formatted table.
 
     Args:
@@ -592,7 +592,7 @@ def list_resource_schemas(
         console.print("[dim]No resource schemas found.[/dim]")
         return
 
-    _print_resource_schemas_table(data)
+    print_resource_schemas_table(data)
 
 
 @app.command("list")
@@ -618,7 +618,7 @@ def list_resources(
         pragma resources list --health failed
         pragma resources list -o json
     """
-    project = _project_client(ctx)
+    project = project_client(ctx)
     resources = project.list_resources(provider=provider, resource=resource, tags=tags, health=health)
     print_resource_list(resources, output)
 
@@ -639,10 +639,10 @@ def print_resource_list(resources: list[dict], output: OutputFormat) -> None:
         console.print("[dim]No resources found.[/dim]")
         return
 
-    _print_resources_table(resources)
+    print_resources_table(resources)
 
 
-def _print_resources_table(resources: list[dict]) -> None:
+def print_resources_table(resources: list[dict]) -> None:
     """Print resources in a formatted table.
 
     Args:
@@ -658,7 +658,7 @@ def _print_resources_table(resources: list[dict]) -> None:
     failed_resources: list[tuple[str, str]] = []
 
     for res in resources:
-        state = _format_state_color(res)
+        state = format_state_color(res)
         updated = res.get("updated_at")
         if updated:
             updated = updated[:19].replace("T", " ")
@@ -708,7 +708,7 @@ def get(
         httpx.HTTPStatusError: If the API refuses the read, a 404 for a
             missing resource included.
     """  # noqa: DOC502
-    project = _project_client(ctx)
+    project = project_client(ctx)
     parts = resource_id.split("/")
 
     if len(parts) == 3:
@@ -718,10 +718,10 @@ def get(
 
     provider, resource, name = parse_resource_id(resource_id)
     fetched_resource = project.get_resource(provider=provider, resource=resource, name=name)
-    output_data([fetched_resource], output, table_renderer=_print_resources_table)
+    output_data([fetched_resource], output, table_renderer=print_resources_table)
 
 
-def _format_state_color(resource: dict) -> str:
+def format_state_color(resource: dict) -> str:
     """Format a resource's state with color markup.
 
     The color follows the lifecycle state; the text is
@@ -829,7 +829,7 @@ def print_provider_blocker(provider_blocker: dict | None) -> None:
     console.print(f"    [dim]{escape(provider_blocker['command'])}[/dim]")
 
 
-def _format_config_value(value) -> str:
+def format_config_value(value) -> str:
     """Format a config value for display.
 
     Renders FieldReference dicts as provider/resource/name#field shorthand.
@@ -840,10 +840,10 @@ def _format_config_value(value) -> str:
     if isinstance(value, dict):
         if "provider" in value and "resource" in value and "name" in value and "field" in value:
             return f"{value['provider']}/{value['resource']}/{value['name']}#{value['field']}"
-        formatted = {k: _format_config_value(v) for k, v in value.items()}
+        formatted = {k: format_config_value(v) for k, v in value.items()}
         return str(formatted)
     elif isinstance(value, list):
-        return str([_format_config_value(v) for v in value])
+        return str([format_config_value(v) for v in value])
     return str(value)
 
 
@@ -922,7 +922,7 @@ def compute_secret_properties(schema: dict[str, Any] | None) -> set[str]:
     return {str(name) for name, node in properties.items() if is_secret_node(node, definitions)}
 
 
-def _get_field_metadata(resource: dict) -> tuple[set[str], set[str], set[str]]:
+def resolve_field_metadata(resource: dict) -> tuple[set[str], set[str], set[str]]:
     """Fetch field metadata from the resource definition schema.
 
     Reads both the config schema and outputs schema to determine which
@@ -955,7 +955,7 @@ def _get_field_metadata(resource: dict) -> tuple[set[str], set[str], set[str]]:
     return set(), set(), set()
 
 
-def _format_field_labels(key: str, immutable_fields: set[str], secret_fields: set[str]) -> str:
+def format_field_labels(key: str, immutable_fields: set[str], secret_fields: set[str]) -> str:
     r"""Build the metadata label suffix for a field.
 
     Returns:
@@ -975,10 +975,10 @@ def _format_field_labels(key: str, immutable_fields: set[str], secret_fields: se
     return f" [dim]{tag_str}[/dim]"
 
 
-def _print_resource_details(res: dict) -> None:
+def print_resource_details(res: dict) -> None:
     """Print resource details in a formatted table."""
     resource_id = f"{res['provider']}/{res['resource']}/{res['name']}"
-    immutable_fields, secret_config_fields, secret_output_fields = _get_field_metadata(res)
+    immutable_fields, secret_config_fields, secret_output_fields = resolve_field_metadata(res)
 
     console.print()
     console.print(f"[bold]Resource:[/bold] {escape(resource_id)}")
@@ -988,7 +988,7 @@ def _print_resource_details(res: dict) -> None:
     table.add_column("Property")
     table.add_column("Value")
 
-    table.add_row("State", _format_state_color(res))
+    table.add_row("State", format_state_color(res))
 
     if res.get("health"):
         table.add_row("Health", format_health(res))
@@ -1018,8 +1018,8 @@ def _print_resource_details(res: dict) -> None:
         console.print()
         console.print("[bold]Config:[/bold]")
         for key, value in config.items():
-            formatted = _format_config_value(value)
-            labels = _format_field_labels(key, immutable_fields, secret_config_fields)
+            formatted = format_config_value(value)
+            labels = format_field_labels(key, immutable_fields, secret_config_fields)
             console.print(f"  {escape(key)}: {escape(formatted)}{labels}")
 
     outputs = res.get("outputs", {})
@@ -1027,7 +1027,7 @@ def _print_resource_details(res: dict) -> None:
         console.print()
         console.print("[bold]Outputs:[/bold]")
         for key, value in outputs.items():
-            labels = _format_field_labels(key, set(), secret_output_fields)
+            labels = format_field_labels(key, set(), secret_output_fields)
             console.print(f"  {escape(key)}: {escape(str(value))}{labels}")
 
     dependencies = res.get("dependencies", [])
@@ -1074,11 +1074,11 @@ def describe(
         httpx.HTTPStatusError: If the API refuses the read, a 404 for a
             missing resource included.
     """  # noqa: DOC502
-    project = _project_client(ctx)
+    project = project_client(ctx)
     provider, resource, name = parse_resource_id(resource_id)
 
     fetched_resource = project.get_resource(provider=provider, resource=resource, name=name, reveal=reveal)
-    output_data(fetched_resource, output, table_renderer=_print_resource_details)
+    output_data(fetched_resource, output, table_renderer=print_resource_details)
 
 
 def format_resource_history_transition(event: ResourceHistoryEvent) -> str:
@@ -1146,7 +1146,7 @@ def history(
         httpx.HTTPStatusError: If the API refuses the read, a 404 for an
             unknown project included.
     """  # noqa: DOC502
-    project = _project_client(ctx)
+    project = project_client(ctx)
     provider, resource, name = parse_resource_id(resource_id)
 
     events = fetch_with_spinner(
@@ -1225,7 +1225,7 @@ def vitals(
             resource, 409 for one not applied yet, 502 when the provider is
             unavailable or cannot report, 504 when it does not report in time.
     """  # noqa: DOC502
-    project = _project_client(ctx)
+    project = project_client(ctx)
     provider, resource, name = parse_resource_id(resource_id)
 
     resource_vitals = fetch_with_spinner(
@@ -1407,7 +1407,7 @@ def logs(
         error_console.print("[red]--follow prints text or JSON lines; use -o json or leave out -o.[/red]")
         raise typer.Exit(INPUT_ERROR_EXIT_CODE)
 
-    project = _project_client(ctx)
+    project = project_client(ctx)
     provider, resource, name = parse_resource_id(resource_id)
 
     if not follow:
@@ -1428,7 +1428,7 @@ def logs(
         raise typer.Exit(INTERRUPTED_EXIT_CODE) from error
 
 
-def _plan_apply_batch(
+def plan_apply_batch(
     files: list[typer.FileText],
     project_id: str,
     *,
@@ -1497,7 +1497,7 @@ def _plan_apply_batch(
             resource_id = f"{document.get('provider', '?')}/{document.get('resource', '?')}/{document.get('name', '?')}"
 
             try:
-                prepared, upload = _plan_resource_file_references(document, base_dir)
+                prepared, upload = plan_resource_file_references(document, base_dir)
             except ValueError as e:
                 plan.errors.append(_PlanError(source=source, index=index, resource_id=resource_id, message=str(e)))
                 continue
@@ -1505,7 +1505,7 @@ def _plan_apply_batch(
             prepared["lifecycle_state"] = "draft" if draft else "pending"
 
             try:
-                payload = _resource_payload(prepared, project_id)
+                payload = resource_payload(prepared, project_id)
             except ProjectMismatchError as e:
                 plan.errors.append(_PlanError(source=source, index=index, resource_id=resource_id, message=str(e)))
                 continue
@@ -1519,7 +1519,7 @@ def _plan_apply_batch(
                 schema = schema_cache.config_schema(provider, resource_type)
 
                 if schema is not None:
-                    schema_error = _validate_config_against_schema(prepared.get("config"), schema)
+                    schema_error = validate_config_against_schema(prepared.get("config"), schema)
                     if schema_error is not None:
                         plan.errors.append(
                             _PlanError(source=source, index=index, resource_id=resource_id, message=schema_error)
@@ -1531,7 +1531,7 @@ def _plan_apply_batch(
     return plan
 
 
-def _report_plan_errors(plan: _ApplyPlan) -> None:
+def report_plan_errors(plan: _ApplyPlan) -> None:
     """Print every planning error and exit without side effects.
 
     Args:
@@ -1612,15 +1612,15 @@ def apply(
 
     project_id = resolve_project(ctx)
 
-    plan = _plan_apply_batch(files, project_id, draft=draft)
+    plan = plan_apply_batch(files, project_id, draft=draft)
     if plan.errors:
-        _report_plan_errors(plan)
+        report_plan_errors(plan)
 
     if not plan.resources:
         console.print("[dim]No resources to apply.[/dim]")
         return
 
-    _execute_plan(plan, project_id, build_apply_again_command(sys.argv[1:]))
+    execute_plan(plan, project_id, build_apply_again_command(sys.argv[1:]))
 
 
 def build_apply_again_command(arguments: list[str]) -> str:
@@ -1635,7 +1635,7 @@ def build_apply_again_command(arguments: list[str]) -> str:
     return shlex.join(["pragma", *arguments])
 
 
-def _execute_plan(plan: _ApplyPlan, project_id: str, apply_again_command: str) -> None:
+def execute_plan(plan: _ApplyPlan, project_id: str, apply_again_command: str) -> None:
     """Upload every planned file, then apply a pre-validated plan with partial-failure containment.
 
     Every ``pragma/file`` resource's ``@path`` file is uploaded first,
@@ -1654,7 +1654,7 @@ def _execute_plan(plan: _ApplyPlan, project_id: str, apply_again_command: str) -
     did and did not complete, then exits with a non-zero status.
 
     Args:
-        plan: Plan returned by ``_plan_apply_batch``.
+        plan: Plan returned by ``plan_apply_batch``.
         project_id: Resolved project ID.
         apply_again_command: Command that runs this apply again, printed
             after a failed upload.
@@ -1720,14 +1720,14 @@ def report_apply_failure(
         print_resource_api_error(error, heading)
         exit_code = compute_http_exit_code(error.response.status_code)
     else:
-        error_console.print(f"[red]{escape(heading)}:[/red] {escape(_format_operation_error(error))}")
+        error_console.print(f"[red]{escape(heading)}:[/red] {escape(format_operation_error(error))}")
         exit_code = FAILURE_EXIT_CODE
 
-    _report_partial_apply_failure(plan, applied, uploaded, failed_resource_id=failed_resource_id)
+    report_partial_apply_failure(plan, applied, uploaded, failed_resource_id=failed_resource_id)
     raise typer.Exit(exit_code) from error
 
 
-def _report_partial_apply_failure(
+def report_partial_apply_failure(
     plan: _ApplyPlan,
     applied: list[tuple[str, str]],
     uploaded: list[str],
@@ -1926,13 +1926,13 @@ def delete(
     """  # noqa: DOC502
     options = TeardownOptions(wait=wait, wait_timeout=wait_timeout, dry_run=dry_run)
     targets = read_teardown_targets(ctx, resource_id, file)
-    project = _project_client(ctx)
+    project = project_client(ctx)
 
     for provider, resource, name in targets:
-        _delete_one(project, provider, resource, name, options)
+        delete_one(project, provider, resource, name, options)
 
 
-def _delete_one(project: ProjectResources, provider: str, resource: str, name: str, options: TeardownOptions) -> None:
+def delete_one(project: ProjectResources, provider: str, resource: str, name: str, options: TeardownOptions) -> None:
     """Delete one resource, reporting everything the deletion reaches.
 
     Args:
@@ -1963,10 +1963,10 @@ def _delete_one(project: ProjectResources, provider: str, resource: str, name: s
     print_impact(response.impact)
 
     if options.wait:
-        _wait_deleted(project, response.impact, resource_id, options.wait_timeout)
+        wait_deleted(project, response.impact, resource_id, options.wait_timeout)
 
 
-def _wait_deleted(project: ProjectResources, impact: list[TeardownImpact], resource_id: str, timeout: float) -> None:
+def wait_deleted(project: ProjectResources, impact: list[TeardownImpact], resource_id: str, timeout: float) -> None:
     """Block until a deletion cascade finishes, reporting each resource as it goes.
 
     Args:
@@ -2043,13 +2043,13 @@ def deactivate(
     """  # noqa: DOC502
     options = TeardownOptions(wait=wait, wait_timeout=wait_timeout, dry_run=dry_run)
     targets = read_teardown_targets(ctx, resource_id, file)
-    project = _project_client(ctx)
+    project = project_client(ctx)
 
     for provider, resource, name in targets:
-        _deactivate_one(project, provider, resource, name, options)
+        deactivate_one(project, provider, resource, name, options)
 
 
-def _deactivate_one(
+def deactivate_one(
     project: ProjectResources, provider: str, resource: str, name: str, options: TeardownOptions
 ) -> None:
     """Deactivate one resource, reporting everything the teardown reaches.
@@ -2082,12 +2082,10 @@ def _deactivate_one(
     print_impact(response.impact)
 
     if options.wait:
-        _wait_deactivated(project, response.impact, resource_id, options.wait_timeout)
+        wait_deactivated(project, response.impact, resource_id, options.wait_timeout)
 
 
-def _wait_deactivated(
-    project: ProjectResources, impact: list[TeardownImpact], resource_id: str, timeout: float
-) -> None:
+def wait_deactivated(project: ProjectResources, impact: list[TeardownImpact], resource_id: str, timeout: float) -> None:
     """Block until a deactivation cascade finishes, reporting each resource as it goes.
 
     A resource a delete takes over is reported as deleted, and the closing
@@ -2243,7 +2241,7 @@ tags_app = typer.Typer()
 app.add_typer(tags_app, name="tags", help="Manage resource tags.")
 
 
-def _fetch_resource(ctx: typer.Context, resource_id: str) -> tuple[str, str, str, dict]:
+def lookup_resource(ctx: typer.Context, resource_id: str) -> tuple[str, str, str, dict]:
     """Fetch a resource for tag operations.
 
     Args:
@@ -2257,14 +2255,14 @@ def _fetch_resource(ctx: typer.Context, resource_id: str) -> tuple[str, str, str
         httpx.HTTPStatusError: If the API refuses the read, a 404 for a
             missing resource included.
     """  # noqa: DOC502
-    project = _project_client(ctx)
+    project = project_client(ctx)
     provider, resource, name = parse_resource_id(resource_id)
 
     data = project.get_resource(provider=provider, resource=resource, name=name)
     return provider, resource, name, data
 
 
-def _apply_tags(ctx: typer.Context, provider: str, resource: str, name: str, tags: list[str] | None) -> None:
+def apply_tags(ctx: typer.Context, provider: str, resource: str, name: str, tags: list[str] | None) -> None:
     """Apply updated tags to a resource.
 
     Uses PATCH semantics: only identity fields and tags are sent,
@@ -2283,7 +2281,7 @@ def _apply_tags(ctx: typer.Context, provider: str, resource: str, name: str, tag
     project_id = resolve_project(ctx)
     project = get_client().project(project_id)
 
-    payload = _resource_payload(
+    payload = resource_payload(
         {
             "provider": provider,
             "resource": resource,
@@ -2308,7 +2306,7 @@ def tags_list(
     Examples:
         pragma resources tags list pragmatiks/gcp/secret/my-secret
     """
-    _, _, _, res = _fetch_resource(ctx, resource_id)
+    _, _, _, res = lookup_resource(ctx, resource_id)
     tags = res.get("tags") or []
 
     if not tags:
@@ -2342,7 +2340,7 @@ def tags_add(
     if not tags:
         raise click.UsageError("At least one --tag is required.")
 
-    provider, resource, name, res = _fetch_resource(ctx, resource_id)
+    provider, resource, name, res = lookup_resource(ctx, resource_id)
     current_tags = set(res.get("tags") or [])
     new_tags = set(tags)
     added = new_tags - current_tags
@@ -2351,7 +2349,7 @@ def tags_add(
         console.print("[dim]Tags already present, nothing to add.[/dim]")
         return
 
-    _apply_tags(ctx, provider, resource, name, sorted(current_tags | new_tags))
+    apply_tags(ctx, provider, resource, name, sorted(current_tags | new_tags))
 
     for tag in sorted(added):
         console.print(f"[green]+[/green] {escape(tag)}")
@@ -2380,7 +2378,7 @@ def tags_remove(
     if not tags:
         raise click.UsageError("At least one --tag is required.")
 
-    provider, resource, name, res = _fetch_resource(ctx, resource_id)
+    provider, resource, name, res = lookup_resource(ctx, resource_id)
     current_tags = set(res.get("tags") or [])
     to_remove = set(tags)
     removed = current_tags & to_remove
@@ -2390,7 +2388,7 @@ def tags_remove(
         return
 
     updated = sorted(current_tags - to_remove)
-    _apply_tags(ctx, provider, resource, name, updated or None)
+    apply_tags(ctx, provider, resource, name, updated or None)
 
     for tag in sorted(removed):
         console.print(f"[red]-[/red] {escape(tag)}")
