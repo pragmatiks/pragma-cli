@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shlex
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -68,7 +68,9 @@ from pragma_cli.teardown import (
     DEACTIVATION_SETTLED_LABELS,
     DEFAULT_WAIT_TIMEOUT_SECONDS,
     DELETION_SETTLED_LABELS,
+    TeardownBlockedError,
     TeardownOptions,
+    format_owner_id,
     print_impact,
     watch_teardown,
 )
@@ -595,6 +597,9 @@ def list_resource_schemas(
     print_resource_schemas_table(data)
 
 
+ABANDONED_HELP = "List the resources abandoned with delete --force, whose external objects are still running"
+
+
 @app.command("list")
 def list_resources(
     ctx: typer.Context,
@@ -602,6 +607,8 @@ def list_resources(
     resource: Annotated[str | None, typer.Option("--resource", "-r", help="Filter by resource type")] = None,
     tags: Annotated[list[str] | None, typer.Option("--tag", help="Filter by tags")] = None,
     health: Annotated[HealthStatus | None, typer.Option("--health", help="Filter by health")] = None,
+    abandoned: Annotated[bool, typer.Option("--abandoned", help=ABANDONED_HELP)] = False,
+    reveal: Annotated[bool, typer.Option("--reveal", help="Show secret output values; only with --abandoned")] = False,
     output: Annotated[OutputFormat, typer.Option("--output", "-o", help="Output format")] = OutputFormat.TABLE,
 ):
     """List resources in the active project.
@@ -609,18 +616,118 @@ def list_resources(
     Requires a project context. Precedence: ``--project`` flag,
     ``PRAGMA_PROJECT`` env var, then the persistent default set via
     ``pragma projects use <project-id>``. Results can be filtered by
-    provider, resource type, tags, or health.
+    provider, resource type, tags, or health. ``--abandoned`` lists the
+    resources abandoned with ``delete --force`` instead, whose external
+    objects are still running.
 
     Examples:
         pragma resources list
         pragma --project my-app resources list
         pragma resources list --provider gcp
         pragma resources list --health failed
+        pragma resources list --abandoned --reveal
         pragma resources list -o json
-    """
+
+    \f
+
+    Raises:
+        click.UsageError: If ``--reveal`` is given without ``--abandoned``,
+            or ``--abandoned`` with a filter.
+    """  # noqa: DOC502
+    filters = {"--provider": provider, "--resource": resource, "--tag": tags, "--health": health}
+    verify_abandoned_options(abandoned=abandoned, reveal=reveal, filters=filters)
     project = project_client(ctx)
+
+    if abandoned:
+        print_abandoned_list(project.list_abandoned_resources(reveal=reveal), output)
+        return
+
     resources = project.list_resources(provider=provider, resource=resource, tags=tags, health=health)
     print_resource_list(resources, output)
+
+
+def verify_abandoned_options(*, abandoned: bool, reveal: bool, filters: Mapping[str, object]) -> None:
+    """Refuse the ``list`` options that do not combine with ``--abandoned``.
+
+    Args:
+        abandoned: Whether ``--abandoned`` was given.
+        reveal: Whether ``--reveal`` was given.
+        filters: Each filter option's flag and its value, None or empty when
+            not given.
+
+    Raises:
+        click.UsageError: If ``--reveal`` is given without ``--abandoned``,
+            or ``--abandoned`` with any filter.
+    """
+    if reveal and not abandoned:
+        raise click.UsageError("--reveal is accepted only with --abandoned.")
+
+    given = [flag for flag, value in filters.items() if value]
+    if abandoned and given:
+        raise click.UsageError(f"--abandoned does not combine with {', '.join(given)}.")
+
+
+def print_abandoned_list(resources: list[dict], output: OutputFormat) -> None:
+    """Print abandoned resources in the requested format.
+
+    Args:
+        resources: Abandoned resources the API returned, newest first.
+        output: Output format; JSON and YAML print the resources as returned,
+            an empty list when there are none.
+    """
+    if output != OutputFormat.TABLE:
+        output_data(resources, output)
+        return
+
+    if not resources:
+        console.print("[dim]No abandoned resources found.[/dim]")
+        return
+
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("Resource")
+    table.add_column("Abandoned at")
+    table.add_column("Owner")
+    table.add_column("Outputs")
+
+    for abandoned_resource in resources:
+        owner = abandoned_resource.get("owner")
+        owner_id = format_owner_id(owner) if owner else None
+        table.add_row(
+            escape(abandoned_resource["id"]),
+            format_optional_value(format_timestamp(abandoned_resource.get("abandoned_at"))),
+            format_optional_value(owner_id),
+            format_optional_value(format_outputs(abandoned_resource.get("outputs"))),
+        )
+
+    console.print(table)
+
+
+def format_timestamp(timestamp: str | None) -> str | None:
+    """Format an ISO 8601 timestamp the API returned to seconds, with a space for the ``T``.
+
+    Args:
+        timestamp: Timestamp the API returned, or None.
+
+    Returns:
+        ``YYYY-MM-DD HH:MM:SS``, or None when there is no timestamp.
+    """
+    if not timestamp:
+        return None
+    return timestamp[:19].replace("T", " ")
+
+
+def format_outputs(outputs: dict | None) -> str | None:
+    """Format a resource's outputs as one ``key: value`` line per output.
+
+    Args:
+        outputs: Outputs the API returned, masked unless revealed.
+
+    Returns:
+        The output lines, or None when the resource has no outputs.
+    """
+    if not outputs:
+        return None
+    return "\n".join(f"{key}: {format_config_value(value)}" for key, value in outputs.items())
 
 
 def print_resource_list(resources: list[dict], output: OutputFormat) -> None:
@@ -659,9 +766,7 @@ def print_resources_table(resources: list[dict]) -> None:
 
     for res in resources:
         state = format_state_color(res)
-        updated = res.get("updated_at")
-        if updated:
-            updated = updated[:19].replace("T", " ")
+        updated = format_timestamp(res.get("updated_at"))
 
         table.add_row(
             escape(res["provider"]),
@@ -775,7 +880,8 @@ def print_blockers(blockers: list[dict]) -> None:
     """Print the ``Blocked by:`` section of a resource's details.
 
     Each blocker prints its resource and reason on one line, then, dimmed,
-    the command that shows that resource.
+    its command and, for a resource whose teardown failed, the command that
+    abandons it.
 
     Args:
         blockers: Blockers the API returned on the resource; an empty list
@@ -789,6 +895,8 @@ def print_blockers(blockers: list[dict]) -> None:
     for blocker in blockers:
         console.print(f"  {escape(blocker['resource'])} — {escape(blocker['reason'])}")
         console.print(f"    [dim]{escape(blocker['command'])}[/dim]")
+        if blocker.get("force_command"):
+            console.print(f"    [dim]{escape(blocker['force_command'])}[/dim]")
 
 
 def print_owner(owner: dict | None) -> None:
@@ -806,7 +914,7 @@ def print_owner(owner: dict | None) -> None:
 
     console.print()
     console.print("[bold]Owned by:[/bold]")
-    console.print(f"  {escape(owner['provider'])}/{escape(owner['resource'])}/{escape(owner['name'])}")
+    console.print(f"  {escape(format_owner_id(owner))}")
     console.print(f"    [dim]{escape(owner['command'])}[/dim]")
 
 
@@ -1883,6 +1991,14 @@ DELETION_STARTED = "Deleting {} — the resource and everything it owns are dele
 WAIT_HELP = "Wait for teardown to finish before returning."
 WAIT_TIMEOUT_HELP = "Seconds to wait when --wait is passed; 0 waits forever."
 DRY_RUN_HELP = "Preview the teardown and the resources it reaches without changing anything."
+FORCE_HELP = (
+    "Abandon a resource whose teardown failed: mark it deleted without tearing it down, "
+    "leaving its external object running. --wait has no effect with it."
+)
+RESOURCE_ABANDONED = (
+    "Abandoned {} — it is deleted from Pragmatiks without being torn down, and its external object keeps running. "
+    "Find it with: pragma resources list --abandoned"
+)
 
 
 @app.command()
@@ -1898,6 +2014,7 @@ def delete(
         float, typer.Option("--wait-timeout", min=0, help=WAIT_TIMEOUT_HELP)
     ] = DEFAULT_WAIT_TIMEOUT_SECONDS,
     dry_run: Annotated[bool, typer.Option("--dry-run", help=DRY_RUN_HELP)] = False,
+    force: Annotated[bool, typer.Option("--force", help=FORCE_HELP)] = False,
 ):
     """Delete resources by ID or from YAML files.
 
@@ -1909,11 +2026,17 @@ def delete(
     request unless ``--wait`` is passed. With ``--wait`` the cascade is
     reported one resource at a time as it completes.
 
+    ``--force`` abandons a resource whose teardown failed instead: it is
+    marked deleted without tearing it down, its external object keeps
+    running, and ``list --abandoned`` lists it. The resource that owns it
+    then finishes its own teardown.
+
     Usage:
         pragma resources delete <org/provider/resource/name>
         pragma resources delete -f <file.yaml>
         pragma resources delete --wait --wait-timeout 900 <org/provider/resource/name>
         pragma resources delete --dry-run <org/provider/resource/name>
+        pragma resources delete --force <org/provider/resource/name>
 
     \f
 
@@ -1928,8 +2051,10 @@ def delete(
     targets = read_teardown_targets(ctx, resource_id, file)
     project = project_client(ctx)
 
+    teardown_one = abandon_one if force else delete_one
+
     for provider, resource, name in targets:
-        delete_one(project, provider, resource, name, options)
+        teardown_one(project, provider, resource, name, options)
 
 
 def delete_one(project: ProjectResources, provider: str, resource: str, name: str, options: TeardownOptions) -> None:
@@ -1966,6 +2091,62 @@ def delete_one(project: ProjectResources, provider: str, resource: str, name: st
         wait_deleted(project, response.impact, resource_id, options.wait_timeout)
 
 
+def abandon_one(project: ProjectResources, provider: str, resource: str, name: str, options: TeardownOptions) -> None:
+    """Abandon one resource whose teardown failed, reporting everything the abandonment reaches.
+
+    The abandonment is written by the request itself, so there is nothing to
+    wait for and ``options.wait`` changes nothing; the resource that owns it
+    finishes its own teardown afterwards. A resource already abandoned is
+    answered with the same report.
+
+    Args:
+        project: Project-scoped SDK handle.
+        provider: Provider that manages the resource, as 'org/provider'.
+        resource: Resource type name.
+        name: Resource instance name.
+        options: Dry-run behaviour for this command.
+
+    Raises:
+        typer.Exit: With ``NOT_FOUND_EXIT_CODE`` if the resource does not
+            exist, or with ``FAILURE_EXIT_CODE`` if the abandonment is
+            refused.
+    """  # noqa: DOC502
+    resource_id = f"{provider}/{resource}/{name}"
+
+    try:
+        response = project.delete_resource(
+            provider=provider, resource=resource, name=name, dry_run=options.dry_run, force=True
+        )
+    except httpx.HTTPStatusError as e:
+        report_resource_api_error(e, f"Error abandoning {resource_id}")
+
+    if options.dry_run:
+        print(f"Dry run — {escape(resource_id)} was not abandoned.")
+        print_impact(response.impact)
+        return
+
+    print(RESOURCE_ABANDONED.format(escape(resource_id)))
+    print_impact(response.impact)
+
+
+def report_teardown_blocked(error: TeardownBlockedError) -> NoReturn:
+    """Report a teardown whose owner cannot finish because a resource it owns failed to tear down.
+
+    Prints the owner's blocked message as the API wrote it, then the failed
+    resource's own failure reason.
+
+    Args:
+        error: The blocked teardown.
+
+    Raises:
+        typer.Exit: Always, with ``FAILURE_EXIT_CODE``.
+    """
+    error_console.print(f"[red]{escape(error.message)}[/red]")
+    if error.reason:
+        error_console.print(f"Cause: {escape(error.reason)}")
+    raise typer.Exit(FAILURE_EXIT_CODE) from error
+
+
 def wait_deleted(project: ProjectResources, impact: list[TeardownImpact], resource_id: str, timeout: float) -> None:
     """Block until a deletion cascade finishes, reporting each resource as it goes.
 
@@ -1976,12 +2157,15 @@ def wait_deleted(project: ProjectResources, impact: list[TeardownImpact], resour
         timeout: Seconds to wait before giving up; ``0`` waits forever.
 
     Raises:
-        typer.Exit: With ``FAILURE_EXIT_CODE`` if teardown fails or does not finish in time.
+        typer.Exit: With ``FAILURE_EXIT_CODE`` if teardown fails, is blocked
+            by a resource that failed to tear down, or does not finish in time.
     """
     try:
         watch_teardown(
             project, impact, requested_id=resource_id, timeout=timeout, settled_labels=DELETION_SETTLED_LABELS
         )
+    except TeardownBlockedError as e:
+        report_teardown_blocked(e)
     except ResourceFailedError as e:
         error_console.print(
             f"[red]Error deleting {escape(resource_id)}:[/red] {escape(str(e.error or e))}. "
@@ -2098,12 +2282,15 @@ def wait_deactivated(project: ProjectResources, impact: list[TeardownImpact], re
         timeout: Seconds to wait before giving up; ``0`` waits forever.
 
     Raises:
-        typer.Exit: With ``FAILURE_EXIT_CODE`` if teardown fails or does not finish in time.
+        typer.Exit: With ``FAILURE_EXIT_CODE`` if teardown fails, is blocked
+            by a resource that failed to tear down, or does not finish in time.
     """
     try:
         requested_state = watch_teardown(
             project, impact, requested_id=resource_id, timeout=timeout, settled_labels=DEACTIVATION_SETTLED_LABELS
         )
+    except TeardownBlockedError as e:
+        report_teardown_blocked(e)
     except ResourceFailedError as e:
         error_console.print(
             f"[red]Error deactivating {escape(resource_id)}:[/red] {escape(str(e.error or e))}. "
