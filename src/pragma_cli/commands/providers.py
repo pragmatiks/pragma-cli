@@ -35,6 +35,7 @@ from pragma_cli.commands.provider_output import (
     console,
     fetch_with_spinner,
     format_version_status,
+    print_blocker_entries,
 )
 from pragma_cli.commands.provider_publish import (
     format_resumed_watch_status_label,
@@ -648,31 +649,30 @@ def install(
 @app.command()
 def uninstall(
     name: ProviderNameArgument,
-    cascade: Annotated[
-        bool,
-        typer.Option("--cascade", help="Delete all resources created by this provider"),
-    ] = False,
     yes: Annotated[
         bool,
         typer.Option("--yes", "-y", help="Skip confirmation prompt"),
     ] = False,
 ):
-    """Uninstall an installed provider.
+    """Uninstall an installed provider and delete every resource it manages.
 
-    Queues the operation and returns. Follow it with: pragma providers history NAME.
+    Queues the operation and returns. The provider tears down each of its
+    resources, and once every one is deleted it is stopped and removed.
+    Follow it with: pragma providers history NAME. While it waits,
+    pragma providers list --installed shows the resources it waits for and
+    the command that clears each. Uninstalling again while the provider
+    could not start to tear down its resources starts it once more.
 
     Examples:
         pragma providers uninstall pragmatiks/qdrant
-        pragma providers uninstall pragmatiks/postgres --cascade
         pragma providers uninstall pragmatiks/redis --yes
 
     \f
 
     Raises:
         typer.Exit: With ``FAILURE_EXIT_CODE`` and the API's message if the
-            API refuses the uninstall with a conflict, such as resources left
-            without --cascade or an installed provider that embeds this one,
-            with ``NOT_FOUND_EXIT_CODE``
+            API refuses the uninstall with a conflict, such as an installed
+            provider that embeds this one, with ``NOT_FOUND_EXIT_CODE``
             if it is not installed, or with code 0 if the user cancels.
         httpx.HTTPStatusError: If the API refuses the uninstall for any
             other reason.
@@ -681,15 +681,11 @@ def uninstall(
     require_auth(client)
 
     error_console.print(f"[bold]Provider:[/bold] {escape(name)}")
-
-    if cascade:
-        error_console.print("[yellow]Warning:[/yellow] --cascade will delete all resources for this provider")
-
+    error_console.print("[yellow]Warning:[/yellow] uninstalling deletes every resource of this provider")
     error_console.print()
 
     if not yes:
-        action = "UNINSTALL provider and delete all its resources" if cascade else "UNINSTALL provider"
-        confirm = typer.confirm(f"Are you sure you want to {action}?")
+        confirm = typer.confirm("Are you sure you want to UNINSTALL provider and delete all its resources?")
 
         if not confirm:
             error_console.print("[dim]Cancelled.[/dim]")
@@ -698,7 +694,7 @@ def uninstall(
     try:
         fetch_with_spinner(
             "Uninstalling provider...",
-            lambda: client.uninstall_provider(name, cascade=cascade),
+            lambda: client.uninstall_provider(name),
         )
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 409:
@@ -897,6 +893,7 @@ def list_installations(client: PragmaClient, output: OutputFormat) -> None:
         return
 
     print_installed_table(providers)
+    print_uninstall_blockers(providers)
 
 
 @app.command()
@@ -1343,6 +1340,25 @@ def print_installed_table(installations: list[ProviderInstallation]) -> None:
     console.print(table)
 
 
+def print_uninstall_blockers(installations: list[ProviderInstallation]) -> None:
+    """Print, for each installation being uninstalled, the resources its uninstall waits for.
+
+    Each such installation prints ``<provider> is waiting on:``, then its
+    blockers as :func:`print_blocker_entries` words them; an installation
+    with no blockers prints nothing.
+
+    Args:
+        installations: Installed providers, in the order the table lists them.
+    """
+    for installation in installations:
+        if not installation.blockers:
+            continue
+
+        console.print()
+        console.print(f"[bold]{escape(installation.canonical)} is waiting on:[/bold]")
+        print_blocker_entries([blocker.model_dump() for blocker in installation.blockers])
+
+
 def print_history_table(events: list[ProviderInstallationEvent]) -> None:
     """Print an installation's history in a table, in the order given.
 
@@ -1462,7 +1478,7 @@ def build_installation_record(installation: ProviderInstallation) -> dict:
 
     Returns:
         The installation's identity, served version, state, latest
-        operation and its target version, failure message, and installation
-        time in ISO 8601.
+        operation and its target version, failure message, the resources
+        its uninstall waits for, and installation time in ISO 8601.
     """
     return installation.model_dump(mode="json", exclude={"config", "created_at", "updated_at"})
