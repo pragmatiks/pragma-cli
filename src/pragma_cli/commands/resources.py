@@ -48,7 +48,7 @@ from pragma_cli.commands.file_upload import (
     plan_file_upload,
     upload_planned_files,
 )
-from pragma_cli.commands.provider_output import fetch_with_spinner
+from pragma_cli.commands.provider_output import fetch_with_spinner, print_blocker_entries
 from pragma_cli.errors import check_bootstrap_error, error_console, format_request_failure, print_api_error
 from pragma_cli.exit_codes import (
     FAILURE_EXIT_CODE,
@@ -879,9 +879,7 @@ def format_health(resource: dict) -> str:
 def print_blockers(blockers: list[dict]) -> None:
     """Print the ``Blocked by:`` section of a resource's details.
 
-    Each blocker prints its resource and reason on one line, then, dimmed,
-    its command and, for a resource whose teardown failed, the command that
-    abandons it.
+    Each blocker prints as :func:`print_blocker_entries` words it.
 
     Args:
         blockers: Blockers the API returned on the resource; an empty list
@@ -892,11 +890,7 @@ def print_blockers(blockers: list[dict]) -> None:
 
     console.print()
     console.print("[bold]Blocked by:[/bold]")
-    for blocker in blockers:
-        console.print(f"  {escape(blocker['resource'])} — {escape(blocker['reason'])}")
-        console.print(f"    [dim]{escape(blocker['command'])}[/dim]")
-        if blocker.get("force_command"):
-            console.print(f"    [dim]{escape(blocker['force_command'])}[/dim]")
+    print_blocker_entries(blockers)
 
 
 def print_owner(owner: dict | None) -> None:

@@ -59,7 +59,7 @@ Exit codes and output streams are listed in `pragma --help`: errors and warnings
 
 | Command | Description |
 |---------|-------------|
-| `pragma providers list [--installed] [-o json\|yaml]` | List providers in the store; `--installed` lists your installed providers with their state, served version, latest operation and its target version, and failure message |
+| `pragma providers list [--installed] [-o json\|yaml]` | List providers in the store; `--installed` lists your installed providers with their state, served version, latest operation and its target version, and failure message, then the resources each uninstall waits for |
 | `pragma providers init <name>` | Initialize a new provider project |
 | `pragma providers update [project-directory]` | Update project from template |
 | `pragma providers publish [project-directory \| --wheel <path>] [--changelog <file>] [-o json\|yaml]` | Build the wheel via `uv build` into `<project-directory>/dist` (or take a prebuilt one), rename a copy to your organization's distribution name (`<organization>-<provider>`), declare the version and upload that copy if Pragmatiks does not have it yet, and wait until your organization's provider host admits it (`published`) or refuses it (`failed`); `-o json\|yaml` prints the operation id and the version's last-read record on stdout once the wait ends |

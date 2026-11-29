@@ -98,3 +98,21 @@ def build_version_record(version: ProviderVersion) -> dict[str, Any]:
     """
     listed_fields = set(ProviderVersion.model_fields) | set(ProviderVersion.model_computed_fields)
     return version.model_dump(mode="json", include=listed_fields)
+
+
+def print_blocker_entries(blockers: list[dict]) -> None:
+    """Print each blocker under a heading the caller printed.
+
+    Each blocker prints its resource and reason on one line, then, dimmed,
+    its command and, for a resource whose teardown failed, the command that
+    abandons it.
+
+    Args:
+        blockers: Blockers the API returned, each with ``resource``,
+            ``reason``, ``command`` and an optional ``force_command``.
+    """
+    for blocker in blockers:
+        console.print(f"  {escape(blocker['resource'])} — {escape(blocker['reason'])}")
+        console.print(f"    [dim]{escape(blocker['command'])}[/dim]")
+        if blocker.get("force_command"):
+            console.print(f"    [dim]{escape(blocker['force_command'])}[/dim]")
