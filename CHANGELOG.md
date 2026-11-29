@@ -1,5 +1,11 @@
 # Changelog
 
+## v17.17.0 (2026-11-29)
+
+### Feat
+
+- add delete --force and list --abandoned for failed teardowns (PRA-515)
+
 ## v17.16.4 (2026-11-29)
 
 ### Fix
