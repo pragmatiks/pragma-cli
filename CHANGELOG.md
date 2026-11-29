@@ -1,5 +1,15 @@
 # Changelog
 
+## v18.0.0 (2026-11-29)
+
+### BREAKING CHANGE
+
+- pragma providers uninstall drops --cascade.
+
+### Feat
+
+- uninstall a provider without --cascade and show what it waits on
+
 ## v17.17.0 (2026-11-29)
 
 ### Feat
