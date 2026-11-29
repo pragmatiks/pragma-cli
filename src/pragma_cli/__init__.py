@@ -11,8 +11,8 @@ if TYPE_CHECKING:
     from pragma_sdk import PragmaClient
 
 
-_client: PragmaClient | None = None
-_client_factory: Callable[[], PragmaClient] | None = None
+shared_client: PragmaClient | None = None
+client_factory: Callable[[], PragmaClient] | None = None
 
 
 def get_client() -> PragmaClient:
@@ -26,15 +26,15 @@ def get_client() -> PragmaClient:
         UnknownContextError: On first use, if the context the factory builds
             the client for is not in the configuration.
     """  # noqa: DOC502
-    global _client
+    global shared_client
 
-    if _client is None:
-        if _client_factory is None:
+    if shared_client is None:
+        if client_factory is None:
             raise RuntimeError("Client not initialized. This should not happen.")
 
-        _client = _client_factory()
+        shared_client = client_factory()
 
-    return _client
+    return shared_client
 
 
 def set_client_factory(factory: Callable[[], PragmaClient]) -> None:
@@ -45,6 +45,6 @@ def set_client_factory(factory: Callable[[], PragmaClient]) -> None:
             raise for an unknown context or a malformed config, which then
             surfaces from the first ``get_client`` call.
     """
-    global _client, _client_factory
-    _client = None
-    _client_factory = factory
+    global shared_client, client_factory
+    shared_client = None
+    client_factory = factory

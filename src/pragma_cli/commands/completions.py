@@ -9,7 +9,7 @@ from pragma_cli.config import get_current_context
 from pragma_cli.project_context import resolve_optional_project
 
 
-def _get_completion_client(ctx: click.Context | None = None) -> PragmaClient | None:
+def build_completion_client(ctx: click.Context | None = None) -> PragmaClient | None:
     """Get a client for shell completion context.
 
     Returns:
@@ -40,7 +40,7 @@ def completion_provider_ids(ctx: click.Context, incomplete: str):
     Yields:
         Provider IDs matching the incomplete input.
     """
-    client = _get_completion_client(ctx)
+    client = build_completion_client(ctx)
     if client is None:
         return
     try:
@@ -69,7 +69,7 @@ def completion_resource_ids(ctx: click.Context, incomplete: str):
     Yields:
         Resource identifier segments matching the incomplete input.
     """
-    client = _get_completion_client(ctx)
+    client = build_completion_client(ctx)
     if client is None:
         return
 

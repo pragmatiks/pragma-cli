@@ -377,7 +377,7 @@ def wait(
     report_admission_watch(client, start_version, operation, format_resumed_watch_status_label, output)
 
 
-def _merge_install_config(
+def merge_install_config(
     config_flags: list[str] | None,
     config_file_path: Path | None,
 ) -> dict[str, str] | None:
@@ -607,7 +607,7 @@ def install(
         pragma providers install pragmatiks/qdrant --config-file config.yaml --config OVERRIDE_KEY=value
         pragma providers install pragmatiks/qdrant -y
     """  # noqa: DOC501
-    merged_config = _merge_install_config(config, config_file)
+    merged_config = merge_install_config(config, config_file)
 
     client = get_client()
     require_auth(client)
@@ -843,7 +843,7 @@ def list_providers(
     client = get_client()
 
     if installed:
-        _list_installations(client, output)
+        list_installations(client, output)
         return
 
     tag_list = [t.strip() for t in tags.split(",") if t.strip()] if tags else None
@@ -860,7 +860,7 @@ def list_providers(
     )
 
     if output != OutputFormat.TABLE:
-        output_data([_provider_summary_to_dict(p) for p in result.items], output)
+        output_data([provider_summary_to_dict(p) for p in result.items], output)
         return
 
     if not result.items:
@@ -870,10 +870,10 @@ def list_providers(
             console.print("[dim]No providers found.[/dim]")
         return
 
-    _print_catalog_list_table(result)
+    print_catalog_list_table(result)
 
 
-def _list_installations(client: PragmaClient, output: OutputFormat) -> None:
+def list_installations(client: PragmaClient, output: OutputFormat) -> None:
     """List provider installations for the current tenant.
 
     Args:
@@ -943,10 +943,10 @@ def info(
         versions = []
 
     if output != OutputFormat.TABLE:
-        output_data(_provider_detail_to_dict(provider, versions), output)
+        output_data(provider_detail_to_dict(provider, versions), output)
         return
 
-    _print_provider_info(provider, versions)
+    print_provider_info(provider, versions)
 
 
 @app.command()
@@ -1069,7 +1069,7 @@ def delete(
     console.print(f"[green]✓[/green] Provider [bold]{escape(name)}[/bold] deleted successfully")
 
 
-def _print_catalog_list_table(result) -> None:
+def print_catalog_list_table(result) -> None:
     """Print catalog providers in a formatted table.
 
     Args:
@@ -1105,7 +1105,7 @@ def _print_catalog_list_table(result) -> None:
     console.print(f"[dim]Showing {offset + 1}-{showing_end} of {total} providers[/dim]")
 
 
-def _print_provider_info(provider, versions: list | None = None) -> None:
+def print_provider_info(provider, versions: list | None = None) -> None:
     """Print detailed provider information in a panel with version table.
 
     Args:
@@ -1370,12 +1370,21 @@ def print_history_table(events: list[ProviderInstallationEvent]) -> None:
     console.print(table)
 
 
-def _serialize_datetime(obj: object, attr: str) -> str | None:
+def serialize_datetime(obj: object, attr: str) -> str | None:
+    """Serialize a datetime attribute to ISO 8601.
+
+    Args:
+        obj: Object that may carry the attribute.
+        attr: Attribute name holding a datetime.
+
+    Returns:
+        The ISO 8601 string, or None when the attribute is missing or empty.
+    """
     val = getattr(obj, attr, None)
     return val.isoformat() if val else None
 
 
-def _author_to_dict(author) -> dict | None:
+def author_to_dict(author) -> dict | None:
     """Convert a ProviderAuthor model to a plain dict for JSON/YAML output.
 
     Args:
@@ -1394,7 +1403,7 @@ def _author_to_dict(author) -> dict | None:
     }
 
 
-def _provider_summary_to_dict(provider) -> dict:
+def provider_summary_to_dict(provider) -> dict:
     """Convert a catalog provider summary to a plain dict for JSON/YAML output.
 
     Args:
@@ -1409,14 +1418,14 @@ def _provider_summary_to_dict(provider) -> dict:
         "canonical": provider.canonical,
         "display_name": getattr(provider, "display_name", None),
         "description": getattr(provider, "description", None),
-        "author": _author_to_dict(getattr(provider, "author", None)),
+        "author": author_to_dict(getattr(provider, "author", None)),
         "tags": getattr(provider, "tags", []),
         "latest_version": getattr(provider, "latest_version", None),
         "install_count": getattr(provider, "install_count", 0),
     }
 
 
-def _provider_detail_to_dict(provider, versions: list[ProviderVersion] | None = None) -> dict:
+def provider_detail_to_dict(provider, versions: list[ProviderVersion] | None = None) -> dict:
     """Convert a provider and its versions to a plain dict for JSON/YAML output.
 
     Args:
@@ -1434,13 +1443,13 @@ def _provider_detail_to_dict(provider, versions: list[ProviderVersion] | None = 
         "canonical": provider.canonical,
         "display_name": getattr(provider, "display_name", None),
         "description": getattr(provider, "description", None),
-        "author": _author_to_dict(getattr(provider, "author", None)),
+        "author": author_to_dict(getattr(provider, "author", None)),
         "tags": getattr(provider, "tags", []),
         "latest_version": getattr(provider, "latest_version", None),
         "install_count": getattr(provider, "install_count", 0),
         "readme": getattr(provider, "readme", None),
-        "created_at": _serialize_datetime(provider, "created_at"),
-        "updated_at": _serialize_datetime(provider, "updated_at"),
+        "created_at": serialize_datetime(provider, "created_at"),
+        "updated_at": serialize_datetime(provider, "updated_at"),
         "versions": [build_version_record(provider_version) for provider_version in versions],
     }
 

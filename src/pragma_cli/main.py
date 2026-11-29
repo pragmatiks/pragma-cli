@@ -81,7 +81,7 @@ class ErrorHandlingGroup(TyperGroup):
 app = typer.Typer(cls=ErrorHandlingGroup, pretty_exceptions_enable=False)
 
 
-def _version_callback(value: bool) -> None:
+def version_callback(value: bool) -> None:
     """Print version and exit if --version flag is provided.
 
     Args:
@@ -105,7 +105,7 @@ def main(
             "--version",
             "-V",
             help="Show version and exit",
-            callback=_version_callback,
+            callback=version_callback,
             is_eager=True,
         ),
     ] = None,
