@@ -2,7 +2,7 @@
 
 The `pragma` command-line interface for Pragmatiks (`pragmatiks-cli` on PyPI): resources, providers, projects, organizations and accounts, built on Typer, Rich and the SDK client.
 
-Delivery: pragma-kit `project-instructions.md`. Engineering rules: the `pragma-kit:engineering-principles` skill; load it before planning, writing or reviewing a change. Tasks, toolchain and patterns: `docs/development.md`. Plugins: `docs/plugins.md`. Releases: `docs/releasing.md`.
+Delivery: the `pragma-kit:delivery` skill. Engineering rules: the `pragma-kit:engineering-principles` skill; load it before planning, writing or reviewing a change. Tasks, toolchain and patterns: `docs/development.md`. Plugins: `docs/plugins.md`. Releases: `docs/releasing.md`.
 
 ## Gotchas
 
