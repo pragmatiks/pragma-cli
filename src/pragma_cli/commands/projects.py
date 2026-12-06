@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Annotated
 
 import click
@@ -10,8 +9,10 @@ import typer
 from pragma_sdk import (
     CreateProjectRequest,
     DeleteProjectRequest,
+    PragmaClient,
     Project,
-    ProjectHasResourcesError,
+    ResourceFailedError,
+    TeardownImpact,
     UpdateProjectRequest,
 )
 from rich.console import Console
@@ -19,6 +20,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from pragma_cli import get_client
+from pragma_cli.commands.provider_output import print_blocker_entries
 from pragma_cli.config import ContextConfig, load_config, select_context, update_config
 from pragma_cli.errors import error_console
 from pragma_cli.exit_codes import FAILURE_EXIT_CODE, INPUT_ERROR_EXIT_CODE
@@ -29,32 +31,24 @@ from pragma_cli.project_context import (
     print_project_override_warning,
     resolve_effective_project,
 )
+from pragma_cli.teardown import (
+    DEFAULT_WAIT_TIMEOUT_SECONDS,
+    DRY_RUN_HELP,
+    WAIT_HELP,
+    WAIT_TIMEOUT_HELP,
+    ProjectDeletionBlockedError,
+    TeardownBlockedError,
+    print_impact,
+    report_teardown_blocked,
+    watch_project_deletion,
+)
 
 
 app = typer.Typer(help="Project management commands")
 
 console = Console()
 
-_MAX_DISPLAYED_RESOURCES = 20
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
-
-
-def sanitize_display(value: str) -> str:
-    """Make a server-supplied string safe to render via Rich.
-
-    Escapes Rich markup syntax (so ``[red]...[/red]`` from the API prints
-    literally instead of colouring later output) and strips control
-    characters that could corrupt column alignment or inject ANSI
-    escapes into the admin's terminal.
-
-    Args:
-        value: Untrusted string, typically a resource or project
-            identifier returned by the API.
-
-    Returns:
-        A string safe to pass to ``console.print`` inside an f-string.
-    """
-    return escape(_CONTROL_CHARS_RE.sub("", value))
+PROJECT_DELETION_STARTED = "Deleting project {} — every resource in it and the project are deleted when this completes."
 
 
 def print_projects_table(projects: list[dict]) -> None:
@@ -67,6 +61,7 @@ def print_projects_table(projects: list[dict]) -> None:
     table.add_column("ID")
     table.add_column("Name")
     table.add_column("Organization ID")
+    table.add_column("State")
     table.add_column("Updated")
 
     for project in projects:
@@ -74,6 +69,7 @@ def print_projects_table(projects: list[dict]) -> None:
             escape(project["project_id"]),
             escape(project["name"]),
             escape(project["organization_id"]),
+            escape(project["lifecycle_state"]),
             escape(project["updated_at"]),
         )
 
@@ -82,6 +78,10 @@ def print_projects_table(projects: list[dict]) -> None:
 
 def print_project_detail(projects: list[dict]) -> None:
     """Render a single project as key-value rows.
+
+    A deleting project then prints ``<name> is waiting on:`` and the
+    resources its deletion waits for, as :func:`print_blocker_entries` words
+    them.
 
     Args:
         projects: Single-item list containing the target project.
@@ -95,10 +95,16 @@ def print_project_detail(projects: list[dict]) -> None:
     table.add_row("ID", escape(project["project_id"]))
     table.add_row("Name", escape(project["name"]))
     table.add_row("Organization ID", escape(project["organization_id"]))
+    table.add_row("State", escape(project["lifecycle_state"]))
     table.add_row("Created", escape(project["created_at"]))
     table.add_row("Updated", escape(project["updated_at"]))
 
     console.print(table)
+
+    if project.get("blockers"):
+        console.print()
+        console.print(f"[bold]{escape(project['name'])} is waiting on:[/bold]")
+        print_blocker_entries(project["blockers"])
 
 
 def project_payload(project: Project) -> dict:
@@ -188,78 +194,6 @@ def update_project(
     console.print(f"[green]Updated project:[/green] {escape(project.name)} ({escape(project.project_id)})")
 
 
-def print_orphan_warning(name: str) -> None:
-    """Warn the caller that ``--orphan-resources`` leaves real infrastructure running.
-
-    Args:
-        name: Name of the project about to be deleted.
-    """
-    error_console.print(
-        f"[yellow]Warning:[/yellow] --orphan-resources will delete project [bold]{escape(name)}[/bold] "
-        "from Pragmatiks only."
-    )
-    error_console.print(
-        "[dim]The underlying infrastructure (kubernetes pods, Supabase projects, "
-        "GCP resources, etc.) will keep running[/dim]"
-    )
-    error_console.print(
-        "[dim]without Pragmatiks managing it. You are exiting tracking, not cleaning up — billing will continue.[/dim]"
-    )
-    error_console.print()
-
-
-def print_project_has_resources(error: ProjectHasResourcesError, *, orphan_already_requested: bool) -> None:
-    """Render the ``ProjectHasResourcesError`` as a user-friendly CLI message.
-
-    Server-supplied fields (``project_id``, each entry in ``resources``) are
-    sanitized before rendering so that crafted identifiers cannot inject
-    Rich markup or ANSI escapes into the admin's terminal. The displayed
-    sample is also capped locally at :data:`_MAX_DISPLAYED_RESOURCES` as
-    defense-in-depth against an uncapped server response.
-
-    Args:
-        error: Typed 409 raised by the SDK when a project still holds resources.
-        orphan_already_requested: Whether the caller already passed
-            ``--orphan-resources``. Suppresses the flag suggestion when True.
-    """
-    safe_project_id = sanitize_display(error.project_id)
-    error_console.print(
-        f"[red]Error:[/red] Project [bold]{safe_project_id}[/bold] still contains {error.resource_count} resource(s)."
-    )
-
-    if error.resources:
-        display_resources = error.resources[:_MAX_DISPLAYED_RESOURCES]
-        sample_size = len(display_resources)
-        truncated = sample_size < len(error.resources) or sample_size < error.resource_count
-        if truncated:
-            error_console.print(f"[dim]Showing {sample_size} of {error.resource_count}:[/dim]")
-        else:
-            error_console.print("[dim]Resources:[/dim]")
-
-        for resource_id in display_resources:
-            error_console.print(f"  [cyan]{sanitize_display(resource_id)}[/cyan]")
-
-    error_console.print()
-
-    if orphan_already_requested:
-        error_console.print(
-            "[dim]The server refused the request even though --orphan-resources was set. "
-            "Delete the resources first with[/dim] "
-            "[bold]pragma resources delete <org/provider/resource/name>[/bold][dim].[/dim]"
-        )
-        return
-
-    error_console.print("[dim]Choose one of:[/dim]")
-    error_console.print(
-        "  [dim]1. Delete the resources first with[/dim] "
-        "[bold]pragma resources delete <org/provider/resource/name>[/bold]"
-    )
-    error_console.print(
-        "  [dim]2. Re-run with[/dim] [bold]--orphan-resources[/bold] "
-        "[dim]to leave the resources running without Pragmatiks tracking[/dim]"
-    )
-
-
 def check_confirmation_flags(yes: bool, confirm: str | None) -> None:
     """Check that ``--yes`` and ``--confirm`` are given together or not at all.
 
@@ -277,42 +211,94 @@ def check_confirmation_flags(yes: bool, confirm: str | None) -> None:
         raise click.UsageError("--confirm can only be used together with --yes.")
 
 
+def wait_project_deleted(client: PragmaClient, project: Project, impact: list[TeardownImpact], timeout: float) -> None:
+    """Block until a deleting project is gone, reporting each resource as it goes.
+
+    Args:
+        client: SDK client.
+        project: The project the deletion was accepted for.
+        impact: Impact rows returned by the deletion.
+        timeout: Seconds to wait before giving up; ``0`` waits forever.
+
+    Raises:
+        typer.Exit: With ``FAILURE_EXIT_CODE`` if a resource fails to tear
+            down, a teardown is blocked by one, or the project is not gone
+            in time.
+    """
+    name = escape(project.name)
+    project_flag = f"pragma --project {escape(project.project_id)}"
+
+    try:
+        watch_project_deletion(client, project.project_id, impact, timeout=timeout)
+    except TeardownBlockedError as e:
+        report_teardown_blocked(e)
+    except ProjectDeletionBlockedError as e:
+        error_console.print(f"[red]{name} is waiting on:[/red]")
+        print_blocker_entries([blocker.model_dump() for blocker in e.blockers], destination=error_console)
+        raise typer.Exit(FAILURE_EXIT_CODE) from e
+    except ResourceFailedError as e:
+        error_console.print(
+            f"[red]Error deleting project {name}:[/red] {escape(str(e.error or e))}. "
+            f"Run 'pragma projects get {escape(project.project_id)}' to see what the deletion waits for "
+            "and the commands that retry or abandon it."
+        )
+        raise typer.Exit(FAILURE_EXIT_CODE) from e
+    except TimeoutError as e:
+        error_console.print(
+            f"[red]Error deleting project {name}:[/red] Deletion is still running after {timeout}s. "
+            f"Run '{project_flag} resources list' to see what is left."
+        )
+        raise typer.Exit(FAILURE_EXIT_CODE) from e
+
+    console.print(f"Deleted project {name}")
+
+
 @app.command("delete")
 def delete_project(
     project_id: Annotated[str, typer.Argument(help="Project ID")],
     yes: Annotated[bool, typer.Option("--yes", help="Skip the interactive confirmation prompt")] = False,
     confirm: Annotated[str | None, typer.Option("--confirm", help="Typed confirmation value")] = None,
-    orphan_resources: Annotated[
-        bool,
-        typer.Option(
-            "--orphan-resources",
-            help="Delete the project but leave its resources running. "
-            "The infrastructure will keep billing — you are exiting Pragmatiks tracking, not cleaning up.",
-        ),
-    ] = False,
+    wait: Annotated[bool, typer.Option("--wait", help=WAIT_HELP)] = False,
+    wait_timeout: Annotated[
+        float, typer.Option("--wait-timeout", min=0, help=WAIT_TIMEOUT_HELP)
+    ] = DEFAULT_WAIT_TIMEOUT_SECONDS,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help=DRY_RUN_HELP)] = False,
 ) -> None:
-    """Delete a project with typed confirmation of its name.
+    """Delete a project and every resource in it, after typed confirmation of its name.
 
-    By default the server refuses to delete a project that still contains
-    resources. Pass ``--orphan-resources`` to remove Pragmatiks' tracking
-    without touching the underlying infrastructure.
+    Prints the resources the deletion reaches first; without ``--yes`` the
+    prompt follows that list. Every resource is deleted, tearing down what
+    is provisioned, and the project is removed once the last one is. The
+    command returns as soon as Pragmatiks accepts the request unless
+    ``--wait`` is passed. ``--dry-run`` prints the list, asks for no
+    confirmation and changes nothing.
+
+    Usage:
+        pragma projects delete <project_id>
+        pragma projects delete --yes --confirm <name> --wait <project_id>
+        pragma projects delete --dry-run <project_id>
 
     \f
 
     Raises:
-        typer.Exit: If confirmation does not match, or the server refuses the
-            delete because resources remain.
+        typer.Exit: If confirmation does not match, or with ``--wait`` if the
+            deletion fails or does not finish in time.
         click.UsageError: If ``--yes`` and ``--confirm`` are combined incorrectly.
     """  # noqa: DOC502
-    check_confirmation_flags(yes, confirm)
+    if not dry_run:
+        check_confirmation_flags(yes, confirm)
 
     client = get_client()
-    project = client.get_project(project_id)
+    project = client.delete_project(project_id, dry_run=True)
 
-    if orphan_resources and not yes:
-        print_orphan_warning(project.name)
+    if dry_run:
+        console.print(f"Dry run — project {escape(project.name)} was not deleted.")
+        print_impact(project.impact)
+        return
 
-    confirmation = confirm if confirm is not None else typer.prompt("Type the project name to confirm deletion: ")
+    print_impact(project.impact)
+
+    confirmation = confirm if confirm is not None else typer.prompt("Type the project name to confirm deletion")
 
     if confirmation != project.name:
         error_console.print(
@@ -321,20 +307,11 @@ def delete_project(
         )
         raise typer.Exit(INPUT_ERROR_EXIT_CODE)
 
-    try:
-        client.delete_project(
-            project_id,
-            DeleteProjectRequest(confirmation=confirmation, orphan_resources=orphan_resources),
-        )
-    except ProjectHasResourcesError as error:
-        print_project_has_resources(error, orphan_already_requested=orphan_resources)
-        raise typer.Exit(FAILURE_EXIT_CODE) from error
+    response = client.delete_project(project_id, DeleteProjectRequest(confirmation=confirmation))
+    console.print(PROJECT_DELETION_STARTED.format(escape(project.name)))
 
-    if orphan_resources:
-        console.print(f"[green]Deleted project tracking:[/green] {escape(project.name)}")
-        console.print("[dim]Resources were not touched and continue to run outside Pragmatiks.[/dim]")
-    else:
-        console.print(f"[green]Deleted project:[/green] {escape(project.name)}")
+    if wait:
+        wait_project_deleted(client, project, response.impact, wait_timeout)
 
 
 @app.command("use")

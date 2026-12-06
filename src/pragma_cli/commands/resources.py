@@ -68,10 +68,14 @@ from pragma_cli.teardown import (
     DEACTIVATION_SETTLED_LABELS,
     DEFAULT_WAIT_TIMEOUT_SECONDS,
     DELETION_SETTLED_LABELS,
+    DRY_RUN_HELP,
+    WAIT_HELP,
+    WAIT_TIMEOUT_HELP,
     TeardownBlockedError,
     TeardownOptions,
     format_owner_id,
     print_impact,
+    report_teardown_blocked,
     watch_teardown,
 )
 
@@ -1982,9 +1986,6 @@ def build_resource_error_details(response: httpx.Response) -> list[str]:
 DEACTIVATION_STARTED = "Deactivating {} — teardown is in progress; the resource returns to draft when it completes."
 DELETION_STARTED = "Deleting {} — the resource and everything it owns are deleted when this completes."
 
-WAIT_HELP = "Wait for teardown to finish before returning."
-WAIT_TIMEOUT_HELP = "Seconds to wait when --wait is passed; 0 waits forever."
-DRY_RUN_HELP = "Preview the teardown and the resources it reaches without changing anything."
 FORCE_HELP = (
     "Abandon a resource whose teardown failed: mark it deleted without tearing it down, "
     "leaving its external object running. --wait has no effect with it."
@@ -2121,24 +2122,6 @@ def abandon_one(project: ProjectResources, provider: str, resource: str, name: s
 
     print(RESOURCE_ABANDONED.format(escape(resource_id)))
     print_impact(response.impact)
-
-
-def report_teardown_blocked(error: TeardownBlockedError) -> NoReturn:
-    """Report a teardown whose owner cannot finish because a resource it owns failed to tear down.
-
-    Prints the owner's blocked message as the API wrote it, then the failed
-    resource's own failure reason.
-
-    Args:
-        error: The blocked teardown.
-
-    Raises:
-        typer.Exit: Always, with ``FAILURE_EXIT_CODE``.
-    """
-    error_console.print(f"[red]{escape(error.message)}[/red]")
-    if error.reason:
-        error_console.print(f"Cause: {escape(error.reason)}")
-    raise typer.Exit(FAILURE_EXIT_CODE) from error
 
 
 def wait_deleted(project: ProjectResources, impact: list[TeardownImpact], resource_id: str, timeout: float) -> None:
