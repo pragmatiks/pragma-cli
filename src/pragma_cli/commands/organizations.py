@@ -2,9 +2,9 @@
 
 Customer-realm self-scoped commands for the caller's own organization.
 Cross-tenant administration (listing every organization, reading
-another tenant's record, triggering tenant cleanup) lives under the
-console realm and is exposed by the separate ``pragma-console`` CLI;
-those endpoints are deliberately not reachable from this CLI.
+another tenant's record) lives under the console realm and is exposed
+by the separate ``pragma-console`` CLI; those endpoints are
+deliberately not reachable from this CLI.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Annotated
 
 import typer
 from pragma_sdk import PragmaClient
-from pragma_sdk.models.api import MemberRole, Organization, OrganizationMember
+from pragma_sdk.models.api import MemberRole, Organization, OrganizationMember, OrganizationStatusResponse
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -35,15 +35,20 @@ LEFT_ORGANIZATION_MESSAGE = (
 )
 """Success line printed after the caller's own membership is deleted."""
 
-_STATUS_COLORS: dict[str, str] = {
-    "active": "green",
+ORGANIZATION_STATUS_COLORS: dict[str, str] = {
     "ready": "green",
     "bootstrapping": "yellow",
-    "deactivating": "yellow",
-    "pending": "yellow",
-    "failed": "red",
+    "deleting": "yellow",
+    "bootstrap_failed": "red",
     "deleted": "red",
 }
+"""Rich colour for each organization status."""
+
+DELETION_STATUS_LINES: dict[str, str] = {
+    "deleting": "Deleting {slug}. Waiting on platform teardown. Contact support if this does not finish.",
+    "deleted": "Organization {slug} has been deleted.",
+}
+"""Line printed under the ``deleting`` and ``deleted`` statuses, naming the organization's slug."""
 
 
 def format_status(status: str) -> str:
@@ -55,7 +60,7 @@ def format_status(status: str) -> str:
     Returns:
         Status string wrapped in Rich color markup.
     """
-    color = _STATUS_COLORS.get(status.lower(), "white")
+    color = ORGANIZATION_STATUS_COLORS.get(status.lower(), "white")
     return f"[{color}]{escape(status)}[/{color}]"
 
 
@@ -105,6 +110,28 @@ def show_me(
     output_data(organization.model_dump(mode="json"), output)
 
 
+def print_organization_status(organization_status: OrganizationStatusResponse) -> None:
+    """Render the organization status, with the deletion line under ``deleting`` and ``deleted``.
+
+    Args:
+        organization_status: The organization's stored status and slug;
+            the API answers a slug in every status but ``bootstrapping``
+            before the organization's record exists.
+    """
+    console.print()
+    console.print("[bold]Organization Status[/bold]")
+    console.print()
+    console.print(f"  Status: {format_status(organization_status.status.value)}")
+
+    deletion_line = DELETION_STATUS_LINES.get(organization_status.status.value)
+
+    if deletion_line is None or organization_status.slug is None:
+        return
+
+    console.print()
+    console.print(deletion_line.format(slug=escape(organization_status.slug)))
+
+
 @app.command("status")
 def show_status(
     output: Annotated[
@@ -112,12 +139,14 @@ def show_status(
         typer.Option("--output", "-o", help="Output format"),
     ] = OutputFormat.TABLE,
 ) -> None:
-    """Show the bootstrap status of the caller's own organization.
+    """Show the status of the caller's own organization.
 
-    Calls ``GET /organizations/me/status``. The endpoint collapses the
-    internal lifecycle into three public states: ``bootstrapping``,
-    ``ready``, and ``failed``. Polling is safe while the organization
-    is bootstrapping.
+    Prints the stored status: bootstrapping, ready, bootstrap_failed,
+    deleting or deleted. While the organization is being deleted, and once
+    it is deleted, a line under the status says so and names the
+    organization's slug. JSON and YAML output carry the status and the slug.
+    Polling is safe in every status, and the command succeeds in every
+    status.
 
     Examples:
         pragma organizations status
@@ -126,16 +155,13 @@ def show_status(
     client = get_client()
     require_auth(client)
 
-    status_value = client.get_current_organization_status().status.value
+    organization_status = client.get_current_organization_status()
 
     if output == OutputFormat.TABLE:
-        console.print()
-        console.print("[bold]Organization Status[/bold]")
-        console.print()
-        console.print(f"  Status: {format_status(status_value)}")
+        print_organization_status(organization_status)
         return
 
-    output_data({"status": status_value}, output)
+    output_data(organization_status.model_dump(mode="json"), output)
 
 
 def print_members_table(members: list[OrganizationMember]) -> None:
