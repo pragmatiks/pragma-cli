@@ -1,21 +1,39 @@
-"""Teardown impact rendering and cascade progress for resource commands."""
+"""Teardown impact rendering and cascade progress for resource and project commands."""
 
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import NoReturn
 
-from pragma_sdk import LifecycleState, ProjectResources, ResourceFailedError, TeardownAction, TeardownImpact
+import httpx
+import typer
+from pragma_sdk import (
+    Blocker,
+    LifecycleState,
+    PragmaClient,
+    ProjectResources,
+    ResourceFailedError,
+    TeardownAction,
+    TeardownImpact,
+)
 from rich.console import Console
+from rich.markup import escape
+
+from pragma_cli.errors import error_console
+from pragma_cli.exit_codes import FAILURE_EXIT_CODE
 
 
 console = Console()
 
 POLL_INTERVAL_SECONDS = 2.0
 DEFAULT_WAIT_TIMEOUT_SECONDS = 300.0
+
+WAIT_HELP = "Wait for teardown to finish before returning."
+WAIT_TIMEOUT_HELP = "Seconds to wait when --wait is passed; 0 waits forever."
+DRY_RUN_HELP = "Preview the teardown and the resources it reaches without changing anything."
 
 ACTION_WORDING = {
     TeardownAction.TEARDOWN: "torn down",
@@ -55,6 +73,27 @@ class TeardownBlockedError(Exception):
         self.reason = reason
 
 
+class ProjectDeletionBlockedError(Exception):
+    """A project's deletion waits for a resource that is ``failed``, so it cannot finish.
+
+    Attributes:
+        name: The project's name.
+        blockers: Every resource the deletion waits for, as the project's
+            read returned them; at least one names a ``failed`` resource.
+    """
+
+    def __init__(self, name: str, blockers: list[Blocker]) -> None:
+        """Record the project's name and what its deletion waits for.
+
+        Args:
+            name: The project's name.
+            blockers: Every resource the deletion waits for.
+        """
+        super().__init__(f"project {name} cannot finish deleting")
+        self.name = name
+        self.blockers = blockers
+
+
 @dataclass(frozen=True)
 class TeardownOptions:
     """How a deactivate or delete command behaves.
@@ -87,6 +126,18 @@ def print_impact(impact: list[TeardownImpact]) -> None:
         console.print(f"  {row.id} ({row.lifecycle_state.value}) — {ACTION_WORDING[row.action]}")
 
 
+def map_resources_by_id(resources: Iterable[dict]) -> dict[str, dict]:
+    """Key listed resources by their identity.
+
+    Args:
+        resources: Resources as a poll listed them.
+
+    Returns:
+        The resources, each under its ``id``.
+    """
+    return {resource["id"]: resource for resource in resources}
+
+
 def compute_observed_state(present: Mapping[str, dict], resource_id: str) -> LifecycleState:
     """Name the state a polled resource is in, counting one the poll did not list as deleted.
 
@@ -101,6 +152,23 @@ def compute_observed_state(present: Mapping[str, dict], resource_id: str) -> Lif
     if resource_id not in present:
         return LifecycleState.DELETED
     return LifecycleState(present[resource_id]["lifecycle_state"])
+
+
+def has_failed_blocker(blockers: list[Blocker], present: Mapping[str, dict]) -> bool:
+    """Tell whether a deletion waits for a resource that is ``failed``.
+
+    A ``failed`` resource stays failed until someone retries or abandons it,
+    so a wait for it never ends on its own; a blocker naming a resource that
+    is still tearing down, waiting or gone does not count.
+
+    Args:
+        blockers: The resources the deletion waits for.
+        present: Resources the last poll listed, by identity.
+
+    Returns:
+        True when any blocker names a listed resource that is ``failed``.
+    """
+    return any(compute_observed_state(present, blocker.resource) == LifecycleState.FAILED for blocker in blockers)
 
 
 def format_owner_id(owner: Mapping[str, str]) -> str:
@@ -141,7 +209,7 @@ def find_blocked_message(present: Mapping[str, dict], failed: dict) -> str | Non
     return None
 
 
-def raise_teardown_failure(present: Mapping[str, dict], resource_id: str, requested_id: str) -> NoReturn:
+def raise_teardown_failure(present: Mapping[str, dict], resource_id: str, requested_id: str | None) -> NoReturn:
     """Raise the error a watched teardown stops with for a resource that failed.
 
     A failed resource other than the requested one whose owner names it in a
@@ -151,7 +219,8 @@ def raise_teardown_failure(present: Mapping[str, dict], resource_id: str, reques
     Args:
         present: Resources the last poll listed, by identity.
         resource_id: Identity of the failed resource.
-        requested_id: Identity of the resource the command named.
+        requested_id: Identity of the resource the command named, or None
+            when the command named a project.
 
     Raises:
         TeardownBlockedError: For a failed resource blocking its owner.
@@ -169,7 +238,7 @@ def watch_teardown(
     project: ProjectResources,
     impact: list[TeardownImpact],
     *,
-    requested_id: str,
+    requested_id: str | None,
     timeout: float,
     settled_labels: Mapping[LifecycleState, str],
 ) -> LifecycleState | None:
@@ -186,14 +255,15 @@ def watch_teardown(
         project: Project-scoped SDK handle.
         impact: Impact rows returned by the deactivate or delete call.
         requested_id: Identity of the resource the command named, in
-            ``org/provider/resource/name`` form.
+            ``org/provider/resource/name`` form, or None when the command
+            named a project.
         timeout: Seconds to wait before giving up; ``0`` waits forever.
         settled_labels: Each state a torn-down resource settles in, and the
             label its settled line is printed with.
 
     Returns:
         The state the requested resource settled in, or None when the
-        teardown did not tear it down.
+        teardown did not tear it down or the command named a project.
 
     Raises:
         TeardownBlockedError: If a resource the teardown reaches, other than
@@ -207,7 +277,7 @@ def watch_teardown(
     deadline = time.monotonic() + timeout if timeout else None
 
     while remaining:
-        present = {resource["id"]: resource for resource in project.list_resources()}
+        present = map_resources_by_id(project.list_resources())
         observed = {resource_id: compute_observed_state(present, resource_id) for resource_id in remaining}
         settled = {resource_id: state for resource_id, state in observed.items() if state in settled_labels}
 
@@ -229,3 +299,105 @@ def watch_teardown(
         time.sleep(POLL_INTERVAL_SECONDS)
 
     return requested_state
+
+
+def watch_project_deletion(
+    client: PragmaClient,
+    project_id: str,
+    impact: list[TeardownImpact],
+    *,
+    timeout: float,
+) -> None:
+    """Block until a deleting project is gone, reporting each resource its deletion tears down.
+
+    Reports the resources as :func:`watch_teardown` does, then polls the
+    project as :func:`poll_project_deletion` does. The project is removed
+    once every resource in it is deleted, so a not-found answer at either
+    stage means the deletion completed.
+
+    Args:
+        client: SDK client.
+        project_id: Identifier of a project the caller saw ``deleting``.
+        impact: Impact rows returned by the project deletion.
+        timeout: Seconds to wait, across both stages, before giving up;
+            ``0`` waits forever.
+
+    Raises:
+        TeardownBlockedError: If a resource fails to tear down and its
+            owner's blocker for it carries a blocked message.
+        ResourceFailedError: If any other resource the deletion reaches fails.
+        ProjectDeletionBlockedError: If the project's deletion waits for a
+            resource that is ``failed``.
+        TimeoutError: If the project still exists when ``timeout`` expires.
+        httpx.HTTPStatusError: If a poll fails other than with not found.
+    """  # noqa: DOC502
+    deadline = time.monotonic() + timeout if timeout else None
+
+    try:
+        watch_teardown(
+            client.project(project_id),
+            impact,
+            requested_id=None,
+            timeout=timeout,
+            settled_labels=DELETION_SETTLED_LABELS,
+        )
+        poll_project_deletion(client, project_id, deadline=deadline, timeout=timeout)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code != httpx.codes.NOT_FOUND:
+            raise
+
+
+def poll_project_deletion(client: PragmaClient, project_id: str, *, deadline: float | None, timeout: float) -> NoReturn:
+    """Poll a deleting project until a read of it fails.
+
+    Each poll reads the project and, while its deletion waits for resources,
+    lists the project's resources to tell whether one it waits for is
+    ``failed`` (:func:`has_failed_blocker`). The project answers not found
+    once its deletion completes, so this returns only by raising: the caller
+    treats the not-found :class:`httpx.HTTPStatusError` as the deletion having
+    completed.
+
+    Args:
+        client: SDK client.
+        project_id: Identifier of a project the caller saw ``deleting``.
+        deadline: Monotonic time to give up at, or None to wait forever.
+        timeout: Seconds the caller waits in all, named in the timeout error.
+
+    Raises:
+        ProjectDeletionBlockedError: If the deletion waits for a resource
+            that is ``failed``, which no further polling clears.
+        TimeoutError: If the project still exists at ``deadline``.
+        httpx.HTTPStatusError: If a read fails, not found once the project is
+            gone.
+    """  # noqa: DOC502
+    while True:
+        project = client.get_project(project_id)
+
+        if project.blockers:
+            present = map_resources_by_id(client.project(project_id).list_resources())
+
+            if has_failed_blocker(project.blockers, present):
+                raise ProjectDeletionBlockedError(project.name, project.blockers)
+
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError(f"project {project_id} still exists after {timeout}s")
+
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+
+def report_teardown_blocked(error: TeardownBlockedError) -> NoReturn:
+    """Report a teardown whose owner cannot finish because a resource it owns failed to tear down.
+
+    Prints the owner's blocked message as the API wrote it, then the failed
+    resource's own failure reason.
+
+    Args:
+        error: The blocked teardown.
+
+    Raises:
+        typer.Exit: Always, with ``FAILURE_EXIT_CODE``.
+    """
+    error_console.print(f"[red]{escape(error.message)}[/red]")
+    if error.reason:
+        error_console.print(f"Cause: {escape(error.reason)}")
+    raise typer.Exit(FAILURE_EXIT_CODE) from error
