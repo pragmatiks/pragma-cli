@@ -1,5 +1,16 @@
 # Changelog
 
+## v19.0.0 (2026-12-06)
+
+### BREAKING CHANGE
+
+- the --orphan-resources option of `pragma projects delete` is
+removed, and a real delete requires the project name as confirmation.
+
+### Feat
+
+- delete a project with its resources (PRA-1073)
+
 ## v18.0.0 (2026-11-29)
 
 ### BREAKING CHANGE
