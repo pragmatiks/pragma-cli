@@ -725,7 +725,7 @@ wheels = [
 
 [[package]]
 name = "pragmatiks-cli"
-version = "19.0.0"
+version = "20.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

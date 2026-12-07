@@ -1,5 +1,16 @@
 # Changelog
 
+## v20.0.0 (2026-12-07)
+
+### Feat
+
+- delete an organization and wait for it (PRA-521)
+- show why an organization bootstrap failed (PRA-518)
+- show the organization's stored status and slug (PRA-517)
+
+
+- require pragmatiks-sdk 38 (PRA-521)
+
 ## v19.0.0 (2026-12-06)
 
 ### BREAKING CHANGE
