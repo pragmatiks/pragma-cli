@@ -164,7 +164,7 @@ def check_bootstrap_error(error: httpx.HTTPStatusError) -> None:
 
     if kind == ORGANIZATION_BOOTSTRAP_FAILED:
         error_console.print(
-            "[red]Your organization could not be set up. Please contact support at support@pragmatiks.io.[/red]"
+            "[red]Your organization could not be set up. Try again from the Pragmatiks dashboard.[/red]"
         )
         raise typer.Exit(FAILURE_EXIT_CODE)
 

@@ -111,17 +111,22 @@ def show_me(
 
 
 def print_organization_status(organization_status: OrganizationStatusResponse) -> None:
-    """Render the organization status, with the deletion line under ``deleting`` and ``deleted``.
+    """Render the organization status, with its bootstrap error and its deletion line.
 
     Args:
-        organization_status: The organization's stored status and slug;
-            the API answers a slug in every status but ``bootstrapping``
-            before the organization's record exists.
+        organization_status: The organization's stored status, slug and
+            bootstrap error; the API answers a slug in every status but
+            ``bootstrapping`` before the organization's record exists, and a
+            bootstrap error only under ``bootstrap_failed``.
     """
     console.print()
     console.print("[bold]Organization Status[/bold]")
     console.print()
     console.print(f"  Status: {format_status(organization_status.status.value)}")
+
+    if organization_status.bootstrap_error is not None:
+        console.print(f"  Error:  [red]{escape(organization_status.bootstrap_error)}[/red]")
+        console.print("  Try again from the Pragmatiks dashboard.")
 
     deletion_line = DELETION_STATUS_LINES.get(organization_status.status.value)
 
@@ -142,9 +147,11 @@ def show_status(
     """Show the status of the caller's own organization.
 
     Prints the stored status: bootstrapping, ready, bootstrap_failed,
-    deleting or deleted. While the organization is being deleted, and once
-    it is deleted, a line under the status says so and names the
-    organization's slug. JSON and YAML output carry the status and the slug.
+    deleting or deleted. Under bootstrap_failed, an Error row under the
+    status gives why setting up the organization failed. While the
+    organization is being deleted, and once it is deleted, a line under the
+    status says so and names the organization's slug. JSON and YAML output
+    carry the status, the slug and the bootstrap error.
     Polling is safe in every status, and the command succeeds in every
     status.
 
