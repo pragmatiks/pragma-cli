@@ -115,6 +115,21 @@ def print_blocker_entries(blockers: list[dict], *, destination: Console = consol
     """
     for blocker in blockers:
         destination.print(f"  {escape(blocker['resource'])} — {escape(blocker['reason'])}")
-        destination.print(f"    [dim]{escape(blocker['command'])}[/dim]")
-        if blocker.get("force_command"):
-            destination.print(f"    [dim]{escape(blocker['force_command'])}[/dim]")
+        print_blocker_commands(blocker, destination=destination)
+
+
+def print_blocker_commands(blocker: dict, *, destination: Console = console) -> None:
+    """Print, dimmed, the commands under a blocker's line.
+
+    Prints the blocker's command and, for a resource whose teardown failed,
+    the command that abandons it, each on its own line.
+
+    Args:
+        blocker: A blocker the API returned, with ``command`` and an
+            optional ``force_command``.
+        destination: Console to print to; standard output unless the
+            blocker reports an error.
+    """
+    destination.print(f"    [dim]{escape(blocker['command'])}[/dim]")
+    if blocker.get("force_command"):
+        destination.print(f"    [dim]{escape(blocker['force_command'])}[/dim]")
