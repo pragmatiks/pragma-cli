@@ -9,19 +9,26 @@ deliberately not reachable from this CLI.
 
 from __future__ import annotations
 
+import sys
+import time
 from typing import Annotated
 
+import httpx
 import typer
-from pragma_sdk import PragmaClient
+from pragma_sdk import Blocker, OrganizationStatus, PragmaClient
 from pragma_sdk.models.api import MemberRole, Organization, OrganizationMember, OrganizationStatusResponse
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
 from pragma_cli import get_client
-from pragma_cli.commands.provider_output import fetch_with_spinner
-from pragma_cli.errors import error_console, require_auth
+from pragma_cli.commands.auth import is_token_expired
+from pragma_cli.commands.provider_output import fetch_with_spinner, print_blocker_commands
+from pragma_cli.credentials import extract_client_token
+from pragma_cli.errors import error_console, report_input_error, require_auth
+from pragma_cli.exit_codes import FAILURE_EXIT_CODE, INPUT_ERROR_EXIT_CODE
 from pragma_cli.helpers import OutputFormat, format_optional_value, output_data
+from pragma_cli.teardown import POLL_INTERVAL_SECONDS
 
 
 app = typer.Typer(help="Organization management commands")
@@ -44,11 +51,47 @@ ORGANIZATION_STATUS_COLORS: dict[str, str] = {
 }
 """Rich colour for each organization status."""
 
-DELETION_STATUS_LINES: dict[str, str] = {
-    "deleting": "Deleting {slug}. Waiting on platform teardown. Contact support if this does not finish.",
-    "deleted": "Organization {slug} has been deleted.",
-}
-"""Line printed under the ``deleting`` and ``deleted`` statuses, naming the organization's slug."""
+PLATFORM_TEARDOWN_LINE = "Deleting {slug}. Waiting on platform teardown. Contact support if this does not finish."
+"""Line printed while the organization is being deleted and no resource blocks the deletion."""
+
+DELETED_STATUS_LINE = "Organization {slug} has been deleted."
+"""Line ``organizations status`` prints under the ``deleted`` status, as does ``organizations delete``."""
+
+DELETION_IMPACT_LINE = (
+    "This permanently deletes {slug}, every project, every resource and every provider installation. "
+    "It cannot be undone."
+)
+"""Line ``organizations delete`` prints before it asks for the organization's slug."""
+
+SLUG_CONFIRMATION_PROMPT = "Type the organization slug to confirm"
+"""Prompt ``organizations delete`` reads the organization's slug from."""
+
+SLUG_MISMATCH_MESSAGE = "The confirmation does not match the organization slug. Type {slug} to confirm."
+"""Error printed when the typed slug is not the organization's slug, matching the API's refusal."""
+
+NOT_DELETABLE_MESSAGE = "Your organization is still being set up. Delete it once setup has finished or failed."
+"""Error printed when the organization has no record yet or is still being set up, matching the API's refusal."""
+
+DELETION_RUNNING_LINE = "Your organization is being deleted. Deletion cannot be cancelled."
+"""Line printed when the organization's deletion already runs, matching the API's refusal."""
+
+NOT_TERMINAL_MESSAGE = (
+    "Without --slug the organization slug is typed at a prompt, but stdin is not a terminal. "
+    "Pass --slug {slug} to confirm."
+)
+"""Input error printed when ``organizations delete`` has no ``--slug`` and stdin is not a terminal."""
+
+DELETION_STARTED_LINE = "Deleting {slug}."
+"""Line printed once Pragmatiks accepts the deletion."""
+
+DELETION_FINISHED_LINE = "Organization {slug} deleted."
+"""Line printed once the wait sees the organization deleted."""
+
+DELETION_SESSION_EXPIRED_MESSAGE = (
+    "Your session expired while waiting for the deletion. "
+    "Run 'pragma auth login', then 'pragma organizations status' to see whether {slug} is deleted."
+)
+"""Error printed when a deletion poll is refused as unauthenticated because the stored session token expired."""
 
 
 def format_status(status: str) -> str:
@@ -111,13 +154,14 @@ def show_me(
 
 
 def print_organization_status(organization_status: OrganizationStatusResponse) -> None:
-    """Render the organization status, with its bootstrap error and its deletion line.
+    """Render the organization status, its bootstrap error and, while it is deleting, what the deletion waits for.
 
     Args:
-        organization_status: The organization's stored status, slug and
-            bootstrap error; the API answers a slug in every status but
-            ``bootstrapping`` before the organization's record exists, and a
-            bootstrap error only under ``bootstrap_failed``.
+        organization_status: The organization's stored status, slug,
+            bootstrap error and blockers; the API answers a slug in every
+            status but ``bootstrapping`` before the organization's record
+            exists, a bootstrap error only under ``bootstrap_failed``, and
+            blockers only under ``deleting``.
     """
     console.print()
     console.print("[bold]Organization Status[/bold]")
@@ -128,13 +172,39 @@ def print_organization_status(organization_status: OrganizationStatusResponse) -
         console.print(f"  Error:  [red]{escape(organization_status.bootstrap_error)}[/red]")
         console.print("  Try again from the Pragmatiks dashboard.")
 
-    deletion_line = DELETION_STATUS_LINES.get(organization_status.status.value)
-
-    if deletion_line is None or organization_status.slug is None:
+    if organization_status.slug is None:
         return
 
-    console.print()
-    console.print(deletion_line.format(slug=escape(organization_status.slug)))
+    if organization_status.status == OrganizationStatus.DELETING:
+        console.print()
+        print_deletion_progress(organization_status.slug, organization_status.blockers)
+        return
+
+    if organization_status.status == OrganizationStatus.DELETED:
+        console.print()
+        console.print(DELETED_STATUS_LINE.format(slug=escape(organization_status.slug)))
+
+
+def print_deletion_progress(slug: str, blockers: list[Blocker]) -> None:
+    """Print what an organization's deletion waits for.
+
+    Prints ``<slug> is waiting on:``, then each blocker as its project, its
+    resource and its reason on one line, followed by the commands
+    :func:`print_blocker_commands` prints; with no blocker, the
+    platform-teardown line naming the slug.
+
+    Args:
+        slug: The organization's slug.
+        blockers: Resources the deletion waits for.
+    """
+    if not blockers:
+        console.print(PLATFORM_TEARDOWN_LINE.format(slug=escape(slug)))
+        return
+
+    console.print(f"[bold]{escape(slug)} is waiting on:[/bold]")
+    for blocker in blockers:
+        console.print(f"  {escape(blocker.project)}  {escape(blocker.resource)} — {escape(blocker.reason)}")
+        print_blocker_commands(blocker.model_dump())
 
 
 @app.command("status")
@@ -149,9 +219,11 @@ def show_status(
     Prints the stored status: bootstrapping, ready, bootstrap_failed,
     deleting or deleted. Under bootstrap_failed, an Error row under the
     status gives why setting up the organization failed. While the
-    organization is being deleted, and once it is deleted, a line under the
-    status says so and names the organization's slug. JSON and YAML output
-    carry the status, the slug and the bootstrap error.
+    organization is being deleted, the resources its deletion waits for
+    follow with the commands that retry or abandon each, or, with none, a
+    line saying it waits on platform teardown; once it is deleted, a line
+    says so. JSON and YAML output carry the status, the slug, the bootstrap
+    error and the blockers.
     Polling is safe in every status, and the command succeeds in every
     status.
 
@@ -169,6 +241,205 @@ def show_status(
         return
 
     output_data(organization_status.model_dump(mode="json"), output)
+
+
+DeletionPoll = OrganizationStatusResponse | httpx.HTTPStatusError | httpx.TransportError
+"""What one status poll during the deletion wait read: the status, a refusal, or no answer."""
+
+
+def is_poll_missed(poll: DeletionPoll) -> bool:
+    """Tell whether a status poll got no usable answer, so the wait polls again.
+
+    Args:
+        poll: The status the poll read, or the error it raised.
+
+    Returns:
+        ``True`` when the API could not be reached or answered with a
+        server error.
+    """
+    if isinstance(poll, httpx.TransportError):
+        return True
+
+    return isinstance(poll, httpx.HTTPStatusError) and poll.response.is_server_error
+
+
+def is_unauthenticated_refusal(poll: DeletionPoll) -> bool:
+    """Tell whether a status poll was refused as unauthenticated (401).
+
+    Args:
+        poll: The status the poll read, or the error it raised.
+
+    Returns:
+        ``True`` for a 401 refusal.
+    """
+    return isinstance(poll, httpx.HTTPStatusError) and poll.response.status_code == httpx.codes.UNAUTHORIZED
+
+
+def is_deletion_finished(poll: DeletionPoll) -> bool:
+    """Tell whether a status poll shows the organization deleted.
+
+    Args:
+        poll: The status the poll read, or the error it raised.
+
+    Returns:
+        ``True`` for a ``deleted`` status.
+    """
+    return isinstance(poll, OrganizationStatusResponse) and poll.status == OrganizationStatus.DELETED
+
+
+def read_deletion_poll(client: PragmaClient) -> DeletionPoll:
+    """Read the organization's status, returning a refusal or a transport error instead of raising it.
+
+    Args:
+        client: Authenticated API client.
+
+    Returns:
+        The organization's status, or the error the read raised.
+    """
+    try:
+        return client.get_current_organization_status()
+    except (httpx.HTTPStatusError, httpx.TransportError) as error:
+        return error
+
+
+def wait_organization_deleted(client: PragmaClient, slug: str) -> None:
+    """Poll the organization's status until it is deleted, printing what the deletion waits for.
+
+    Polls every ``POLL_INTERVAL_SECONDS`` with no time limit, and prints the
+    blockers again only when they change. A poll that cannot reach the API
+    or gets a server error is skipped. The organization is deleted from the
+    identity provider before it is stamped ``deleted``, so the caller's
+    credentials may stop working first: a poll refused as unauthenticated
+    settles the wait, unless the client's token has expired, which explains
+    the refusal on its own (the CLI never refreshes the stored session token).
+
+    Args:
+        client: Authenticated API client.
+        slug: The organization's slug.
+
+    Raises:
+        typer.Exit: With ``FAILURE_EXIT_CODE`` if a poll is refused as
+            unauthenticated after the client's token expired.
+        httpx.HTTPStatusError: If a poll is refused with a client error
+            other than as unauthenticated.
+    """  # noqa: DOC502
+    token = extract_client_token(client) or ""
+    shown: list[Blocker] | None = None
+
+    while True:
+        poll = read_deletion_poll(client)
+
+        if is_poll_missed(poll):
+            time.sleep(POLL_INTERVAL_SECONDS)
+            continue
+
+        if is_unauthenticated_refusal(poll) and is_token_expired(token):
+            error_console.print(f"[red]Error:[/red] {escape(DELETION_SESSION_EXPIRED_MESSAGE.format(slug=slug))}")
+            raise typer.Exit(FAILURE_EXIT_CODE)
+
+        if is_unauthenticated_refusal(poll) or is_deletion_finished(poll):
+            console.print(DELETION_FINISHED_LINE.format(slug=escape(slug)))
+            return
+
+        if not isinstance(poll, OrganizationStatusResponse):
+            raise poll
+
+        if poll.blockers != shown:
+            print_deletion_progress(slug, poll.blockers)
+            shown = poll.blockers
+
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+
+def start_deletion(client: PragmaClient, organization_slug: str, slug: str | None) -> None:
+    """Confirm the organization's slug, then ask Pragmatiks to delete the organization.
+
+    Prints the impact line on stderr, then takes the confirmation from
+    ``slug`` or, at a terminal, from the prompt.
+
+    Args:
+        client: Authenticated API client.
+        organization_slug: The organization's slug.
+        slug: The slug passed with ``--slug``, or ``None`` to prompt for it.
+
+    Raises:
+        typer.Exit: With ``INPUT_ERROR_EXIT_CODE`` if there is no ``--slug``
+            and stdin is not a terminal, or the confirmation does not match.
+    """  # noqa: DOC502
+    if slug is None and not sys.stdin.isatty():
+        report_input_error(ValueError(NOT_TERMINAL_MESSAGE.format(slug=organization_slug)))
+
+    error_console.print(DELETION_IMPACT_LINE.format(slug=escape(organization_slug)))
+    confirmation = slug if slug is not None else typer.prompt(SLUG_CONFIRMATION_PROMPT, err=True)
+
+    if confirmation != organization_slug:
+        error_console.print(f"[red]Error:[/red] {escape(SLUG_MISMATCH_MESSAGE.format(slug=organization_slug))}")
+        raise typer.Exit(INPUT_ERROR_EXIT_CODE)
+
+    client.delete_organization(confirmation)
+    error_console.print()
+    console.print(DELETION_STARTED_LINE.format(slug=escape(organization_slug)))
+
+
+@app.command("delete")
+def delete_organization(
+    slug: Annotated[
+        str | None,
+        typer.Option("--slug", help="Organization slug confirming the deletion, instead of the prompt"),
+    ] = None,
+    no_wait: Annotated[
+        bool,
+        typer.Option("--no-wait", help="Return as soon as Pragmatiks accepts the deletion"),
+    ] = False,
+) -> None:
+    """Delete your organization, with every project, resource and provider installation in it.
+
+    Only an organization admin can delete it, and deletion cannot be
+    cancelled. Asks for the organization's slug, or takes it from
+    ``--slug``, which is required when stdin is not a terminal; a slug that
+    does not match sends nothing. Then waits until the organization is
+    deleted, printing the resources the deletion waits for and the commands
+    that retry or abandon each, unless ``--no-wait`` is passed. An
+    organization already being deleted is waited on without asking, and an
+    organization already deleted is reported as such.
+
+    Examples:
+        pragma organizations delete
+        pragma organizations delete --slug acme-labs --no-wait
+
+    \f
+
+    Args:
+        slug: The organization's slug, skipping the prompt.
+        no_wait: Return once the deletion is accepted.
+
+    Raises:
+        typer.Exit: If the organization is still being set up, or the slug
+            is missing without a terminal or does not match.
+    """
+    client = get_client()
+    require_auth(client)
+
+    organization_status = client.get_current_organization_status()
+    organization_slug = organization_status.slug
+
+    if organization_slug is None or organization_status.status == OrganizationStatus.BOOTSTRAPPING:
+        error_console.print(f"[red]Error:[/red] {NOT_DELETABLE_MESSAGE}")
+        raise typer.Exit(FAILURE_EXIT_CODE)
+
+    if organization_status.status == OrganizationStatus.DELETED:
+        console.print(DELETED_STATUS_LINE.format(slug=escape(organization_slug)))
+        return
+
+    if organization_status.status == OrganizationStatus.DELETING:
+        console.print(DELETION_RUNNING_LINE)
+    else:
+        start_deletion(client, organization_slug, slug)
+
+    if no_wait:
+        return
+
+    wait_organization_deleted(client, organization_slug)
 
 
 def print_members_table(members: list[OrganizationMember]) -> None:
