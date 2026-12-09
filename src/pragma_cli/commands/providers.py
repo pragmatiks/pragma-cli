@@ -1413,7 +1413,6 @@ def author_to_dict(author) -> dict | None:
         return None
 
     return {
-        "kind": getattr(author, "kind", None),
         "organization_id": getattr(author, "organization_id", None),
         "display_name": getattr(author, "display_name", None),
     }
