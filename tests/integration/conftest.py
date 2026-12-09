@@ -24,16 +24,11 @@ UNSET_VARIABLES = (
     "https_proxy",
     "all_proxy",
     "no_proxy",
-    "FORCE_COLOR",
-    "TTY_COMPATIBLE",
 )
-"""Variables a command run never sees: credentials, context and project overrides, proxies and forced color."""
+"""Variables a command run never sees: credentials, context and project overrides, and proxies."""
 
 CONTEXT_TOKEN_PREFIX = "PRAGMA_AUTH_TOKEN_"
 """Prefix of the per-context token variables, ``PRAGMA_AUTH_TOKEN_<context>``."""
-
-TERMINAL_VARIABLES = {"COLUMNS": "80", "NO_COLOR": "1", "TERM": "dumb"}
-"""Terminal settings pinned so Rich renders plain, deterministic output."""
 
 
 def build_isolated_environment(config_home: Path, variable_names: Iterable[str]) -> dict[str, str | None]:
@@ -52,7 +47,6 @@ def build_isolated_environment(config_home: Path, variable_names: Iterable[str])
 
     return {
         **dict.fromkeys([*UNSET_VARIABLES, *context_tokens]),
-        **TERMINAL_VARIABLES,
         "XDG_CONFIG_HOME": str(config_home),
     }
 
