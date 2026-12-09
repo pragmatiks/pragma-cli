@@ -1,6 +1,6 @@
 # Development
 
-Tasks, toolchain, working against a local SDK checkout, and code patterns.
+Tasks, toolchain, working against a local SDK checkout, testing, and code patterns.
 
 ## Tasks
 
@@ -10,7 +10,11 @@ Always use mise tasks (`mise tasks` lists them all):
 |---------|---------|
 | `mise run install` | Write the `.miserc.toml` mise ceiling, install the locked mise toolchain, the locked environment into `.venv`, and the pre-commit and commit-msg hooks |
 | `mise run format` | Format with ruff |
-| `mise run check` | Lint + type check against `.venv`, whatever `VIRTUAL_ENV` the shell carries |
+| `mise run check` | Lint + type check against `.venv`, whatever `VIRTUAL_ENV` the shell carries, and the test layout check |
+| `mise run check:test-files` | Fail when a file under `tests` is not a `conftest.py` or a `test_<module>.py` mirroring a source module, or a test file defines a class |
+| `mise run test` | Run the unit tests, then the integration tests |
+| `mise run test:unit` | Run the unit tests with the redundancy check and a 30 s run ceiling |
+| `mise run test:integration` | Run the integration tests with the redundancy check and a 120 s run ceiling |
 | `mise run lock:toolchain` | Regenerate `mise.lock` and `.mise/locks/` for macOS arm64 and Linux x64 without bumping a tool; runs only on those hosts and only with mise at the `min_version` in `mise.toml` |
 | `mise run check:mise-pins` | Fail when a `jdx/mise-action` step's `version:` or `sha256:` differs from `min_version` and its runner's mise binary checksum |
 | `mise run check:toolchain-scripts` | Fail when a shared toolchain script under `scripts/tasks/` or the git hook `scripts/git_hooks/hook.sh` differs from the public repositories' copies (same-named branch, else `main`) |
@@ -39,6 +43,19 @@ PRAGMA_SDK_DIRECTORY = "/absolute/path/to/pragma-sdk"
 - Run the CLI against it with `uv run --with-editable "$PRAGMA_SDK_DIRECTORY" pragma …`.
 - `pyproject.toml` and `uv.lock` never change; never `uv add --editable` a sibling checkout.
 - Code that uses names only in an unreleased SDK passes `mise run check` with the variable set, but the pre-commit ty hook rejects it until that SDK is released, because committed code must work against the registry SDK.
+
+## Testing
+
+Two layers under the hub's guardrails (pragma-os `docs/context/testing-policy.md`). Tests run only through `mise run test`, `mise run test:unit` and `mise run test:integration`.
+
+- **Layout.** Unit tests live in `tests/unit`, integration tests in `tests/integration`; nothing else sits under `tests`. `tests/<layer>/<sub>/test_<name>.py` tests `src/pragma_cli/<sub>/<name>.py`. A layer holds only `conftest.py` and such files, with no `__init__.py`, and tests are module-level functions, never classes; `mise run check:test-files` fails otherwise. Every test has a one-line docstring, no comments, and no `_and_` or `_or_` in its name.
+- **No mocks.** ruff `TID251` bans `unittest.mock`, `mock`, `pytest_mock`, `pytest.MonkeyPatch`, `freezegun`, `time_machine`, `respx`, `responses`, `pytest_httpx`, `aioresponses` and `asynctest`; the `pragma lint check` rule `pra-no-test-double-fixture` bans a `monkeypatch` or `mocker` fixture. `TID251` runs in `mise run check` and pre-commit, the fixture ban in `mise run check:lint`, part of `mise run check:ci`.
+- **Unit layer.** A unit test covers a pure decision function. pytest-test-categories runs in strict mode and the root `conftest.py` marks every test under `tests/unit` `small`: filesystem, network, subprocess and sleeping fail it, and so does a test over 1 s.
+- **Integration layer.** An integration test invokes a command in process through Typer's `CliRunner`, so coverage records its arcs, and does local I/O only, never the API. The root `conftest.py` marks it `medium`.
+- **Warnings fail.** pytest runs with `filterwarnings = ["error"]`, so a dependency that warns at import, such as an SDK release adding a `DeprecationWarning`, fails the run until the CLI adapts.
+- **Redundancy.** Each layer runs under branch coverage of `pragma_cli` with one coverage context per test, then `scripts/check_test_redundancy.py` fails the layer when a test covers no arc that the other kept tests leave uncovered. Cases that differ only inside one line are one arc, so they share one test.
+- **Ceilings.** The unit run fails past 30 s and the integration run past 120 s (`--run-ceiling-seconds`, enforced by the root `conftest.py`).
+- **CI.** The `Unit and integration tests` job of `.github/workflows/ci.yaml` runs `mise run test` on every pull request and every push to `main`. `update-sdk.yaml` opens and merges its pull request with the workflow token, which starts no CI run, so it runs `mise run check:ci` and `mise run test` itself and reports `Check, pre-commit and lint` and `Unit and integration tests` as check runs on the pull request's commit before it merges.
 
 ## Patterns
 

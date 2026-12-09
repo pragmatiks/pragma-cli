@@ -26,13 +26,19 @@ extends = "bash"
 run = "uv run --locked ruff format ."
 
 [check]
-description = "Lint and type check against .venv, or against the PRAGMA_SDK_DIRECTORY checkout when it is set"
+description = "Lint, type check against .venv (or against the PRAGMA_SDK_DIRECTORY checkout when it is set) and check the test layout"
 extends = "bash"
 depends = ["check:local-sdk"]
 run = [
   "uv run --locked ruff check --fix .",
   { task = "check:types" },
+  { task = "check:test-files" },
 ]
+
+["check:test-files"]
+description = "Fail when a file under tests is not a conftest.py or a test_<module>.py mirroring a source module, or a test file defines a class"
+extends = "bash"
+run = "python3 scripts/check_test_files.py"
 
 ["check:types"]
 description = "Type check against .venv, adding the PRAGMA_SDK_DIRECTORY checkout to the search path when it is set"
@@ -90,9 +96,9 @@ extends = "bash"
 run = "pre-commit run --all-files --show-diff-on-failure --hook-stage pre-commit"
 
 ["check:lint"]
-description = "Run the Pragmatiks principle lint rules over the source paths; blocking findings fail"
+description = "Run the Pragmatiks principle lint rules over the source, script and test paths; blocking findings fail"
 extends = "bash"
-run = "uv run --locked pragma lint check src scripts"
+run = "uv run --locked pragma lint check src scripts tests conftest.py"
 
 ["check:toolchain-scripts"]
 description = "Fail when a shared toolchain script differs from the public repositories' copies on the branch named like the pull request's head branch, else main"

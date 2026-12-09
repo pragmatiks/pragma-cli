@@ -37,13 +37,6 @@ repos:
         additional_dependencies: ["pragmatiks-lint==0.14.0"]
         pass_filenames: true
         stages: [pre-commit]
-      - id: check-unittest
-        name: Prevent unittest.mock usage
-        entry: scripts/check_unittest.py
-        language: system
-        types: [python]
-        pass_filenames: true
-        stages: [pre-commit]
       - id: ty
         name: ty type checker
         entry: env -u VIRTUAL_ENV uv run --locked ty check
