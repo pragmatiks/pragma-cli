@@ -1,5 +1,16 @@
 # Changelog
 
+## v20.0.2 (2026-12-09)
+
+### Fix
+
+- read an empty config file as the default config (PRA-987)
+- write the credentials file readable only by its owner from the start (PRA-987)
+
+### Refactor
+
+- resolve config paths at call time and pass them to pure helpers (PRA-987)
+
 ## v20.0.1 (2026-12-09)
 
 ### Fix
