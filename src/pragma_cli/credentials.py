@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pragma_cli.config import CREDENTIALS_FILE
-
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pragma_sdk import PragmaClient
 
 
@@ -23,64 +23,94 @@ def extract_client_token(client: PragmaClient) -> str | None:
     return client.auth_token
 
 
-def save_credentials(token: str, context_name: str = "default"):
-    """Save authentication token to local credentials file.
+def parse_credentials_text(text: str) -> dict[str, str]:
+    """Parse the credentials file's ``<context>=<token>`` lines.
 
     Args:
-        token: JWT token from Clerk
-        context_name: Context to associate with this token
+        text: The credentials file's contents.
+
+    Returns:
+        Each context name with its token, both stripped of surrounding
+        whitespace. Blank lines, ``#`` comments, lines without ``=`` and
+        entries with an empty context name are skipped; a token may itself
+        hold ``=``.
     """
-    CREDENTIALS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    credentials: dict[str, str] = {}
+
+    for line in text.splitlines():
+        name, separator, token = line.partition("=")
+        context_name = name.strip()
+
+        if not separator or not context_name or context_name.startswith("#"):
+            continue
+
+        credentials[context_name] = token.strip()
+
+    return credentials
+
+
+def write_credentials(credentials_file: Path, credentials: dict[str, str]) -> None:
+    """Write each context's token to the credentials file, readable only by its owner.
+
+    Args:
+        credentials_file: Path of the credentials file.
+        credentials: Each context name with its token.
+    """
+    with open(credentials_file, "w") as handle:
+        handle.write("".join(f"{key}={value}\n" for key, value in credentials.items()))
+
+    credentials_file.chmod(0o600)
+
+
+def save_credentials(credentials_file: Path, token: str, context_name: str = "default") -> None:
+    """Save a context's session token to the credentials file, keeping every other context's token.
+
+    Args:
+        credentials_file: Path of the credentials file.
+        token: Session token to save.
+        context_name: Context to save the token under.
+
+    Raises:
+        OSError: If the credentials file or its directory cannot be read,
+            created or written.
+    """  # noqa: DOC502
+    credentials_file.parent.mkdir(parents=True, exist_ok=True)
 
     credentials = {}
-    if CREDENTIALS_FILE.exists():
-        with open(CREDENTIALS_FILE) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if "=" in line:
-                    key, value = line.split("=", 1)
-                    credentials[key.strip()] = value.strip()
+
+    if credentials_file.exists():
+        credentials = parse_credentials_text(credentials_file.read_text())
 
     credentials[context_name] = token
-
-    with open(CREDENTIALS_FILE, "w") as f:
-        for key, value in credentials.items():
-            f.write(f"{key}={value}\n")
-
-    CREDENTIALS_FILE.chmod(0o600)
+    write_credentials(credentials_file, credentials)
 
 
-def clear_credentials(context_name: str | None = None):
-    """Clear stored credentials.
+def clear_credentials(credentials_file: Path, context_name: str | None = None) -> None:
+    """Clear one context's session token from the credentials file, or every context's.
+
+    A missing credentials file is a no-op. The file is deleted when no
+    token remains.
 
     Args:
-        context_name: Specific context to clear, or None for all
-    """
-    if not CREDENTIALS_FILE.exists():
+        credentials_file: Path of the credentials file.
+        context_name: Context whose token to clear, or None for every
+            context.
+
+    Raises:
+        OSError: If the credentials file cannot be read, written or
+            deleted.
+    """  # noqa: DOC502
+    if not credentials_file.exists():
         return
 
     if context_name is None:
-        CREDENTIALS_FILE.unlink()
+        credentials_file.unlink()
         return
 
-    credentials = {}
-    with open(CREDENTIALS_FILE) as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" in line:
-                key, value = line.split("=", 1)
-                credentials[key.strip()] = value.strip()
-
+    credentials = parse_credentials_text(credentials_file.read_text())
     credentials.pop(context_name, None)
 
     if credentials:
-        with open(CREDENTIALS_FILE, "w") as f:
-            for key, value in credentials.items():
-                f.write(f"{key}={value}\n")
-        CREDENTIALS_FILE.chmod(0o600)
+        write_credentials(credentials_file, credentials)
     else:
-        CREDENTIALS_FILE.unlink()
+        credentials_file.unlink()

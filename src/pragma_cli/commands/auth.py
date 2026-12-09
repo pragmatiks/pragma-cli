@@ -8,6 +8,7 @@ import time
 import webbrowser
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -21,7 +22,7 @@ from rich.markup import escape
 from pragma_cli import get_client
 from pragma_cli.clients import build_client
 from pragma_cli.commands.provider_output import fetch_with_spinner
-from pragma_cli.config import CREDENTIALS_FILE, ContextConfig, PragmaConfig, load_config, select_context
+from pragma_cli.config import ContextConfig, PragmaConfig, load_config, resolve_config_paths, select_context
 from pragma_cli.credentials import clear_credentials, extract_client_token, save_credentials
 from pragma_cli.errors import error_console, report_input_error, report_login_required
 from pragma_cli.exit_codes import FAILURE_EXIT_CODE
@@ -227,7 +228,8 @@ def login(
     """Authenticate with Pragmatiks in your browser, or with a session token read from stdin.
 
     Opens your default browser to the Pragmatiks sign-in page. After successful
-    login, your credentials are stored locally in ~/.config/pragma/credentials.
+    login, your credentials are stored locally in
+    $XDG_CONFIG_HOME/pragma/credentials (default ~/.config/pragma/credentials).
     The token is saved under this command's ``--context`` if given, otherwise
     under the context resolved by the top-level CLI (``--context`` / ``-c`` /
     ``PRAGMA_CONTEXT``), so the same key every reader uses.
@@ -278,8 +280,9 @@ def login(
         token = receive_browser_token(context_config, org)
         require_unexpired_token(token)
 
-    save_credentials(token, context)
-    print_login_success(context, config.current_context)
+    credentials_file = resolve_config_paths().credentials_file
+    save_credentials(credentials_file, token, context)
+    print_login_success(context, config.current_context, credentials_file)
 
 
 def read_stdin_session_token() -> str:
@@ -290,27 +293,48 @@ def read_stdin_session_token() -> str:
 
     Raises:
         typer.Exit: With ``INPUT_ERROR_EXIT_CODE`` if stdin is a terminal,
-            holds no value or more than one, or the value is not a JWT,
-            such as an API key, or is an expired one.
+            or its text is not one unexpired session token, as
+            ``parse_stdin_session_token`` judges it.
     """  # noqa: DOC502
     if sys.stdin.isatty():
         report_input_error(ValueError(WITH_TOKEN_TERMINAL_MESSAGE))
 
-    values = sys.stdin.read().split()
+    text = sys.stdin.read()
+
+    try:
+        return parse_stdin_session_token(text)
+    except ValueError as error:
+        report_input_error(error)
+
+
+def parse_stdin_session_token(text: str) -> str:
+    """Parse the one unexpired session token ``auth login --with-token`` reads from stdin.
+
+    Args:
+        text: Everything read from stdin.
+
+    Returns:
+        The only whitespace-separated value in ``text``.
+
+    Raises:
+        ValueError: If ``text`` holds no value or more than one, or the
+            value is not a JWT, such as an API key, or is an expired one.
+    """
+    values = text.split()
 
     if not values:
-        report_input_error(ValueError(WITH_TOKEN_EMPTY_MESSAGE))
+        raise ValueError(WITH_TOKEN_EMPTY_MESSAGE)
 
     if len(values) > 1:
-        report_input_error(ValueError(WITH_TOKEN_MULTIPLE_MESSAGE))
+        raise ValueError(WITH_TOKEN_MULTIPLE_MESSAGE)
 
     token = values[0]
 
     if parse_token_claims(token) is None:
-        report_input_error(ValueError(WITH_TOKEN_NOT_SESSION_MESSAGE))
+        raise ValueError(WITH_TOKEN_NOT_SESSION_MESSAGE)
 
     if is_token_expired(token):
-        report_input_error(ValueError(WITH_TOKEN_EXPIRED_MESSAGE))
+        raise ValueError(WITH_TOKEN_EXPIRED_MESSAGE)
 
     return token
 
@@ -398,17 +422,18 @@ def require_unexpired_token(token: str) -> None:
         raise typer.Exit(FAILURE_EXIT_CODE)
 
 
-def print_login_success(context: str, current_context: str) -> None:
+def print_login_success(context: str, current_context: str, credentials_file: Path) -> None:
     """Print where the credentials were saved and what to run next.
 
     Args:
         context: Context the token was saved under.
         current_context: The configured current context, to hint at
             activating ``context`` when they differ.
+        credentials_file: Path of the credentials file the token was saved to.
     """
     print()
     print("[green]✓ Successfully authenticated![/green]")
-    print(f"[dim]Credentials saved to {escape(str(CREDENTIALS_FILE))}[/dim]")
+    print(f"[dim]Credentials saved to {escape(str(credentials_file))}[/dim]")
 
     if context != current_context:
         activation_command = f"pragma config use-context {escape(context)}"
@@ -445,15 +470,17 @@ def logout(
         context: Explicit context to clear, overriding the resolved one.
         all: Clear credentials for every context.
     """
+    credentials_file = resolve_config_paths().credentials_file
+
     if all:
-        clear_credentials(None)
+        clear_credentials(credentials_file, None)
         print("[green]✓[/green] Cleared all credentials")
     elif context:
-        clear_credentials(context)
+        clear_credentials(credentials_file, context)
         print(f"[green]✓[/green] Cleared credentials for context '{escape(context)}'")
     else:
         context_name = ctx.obj["context"]
-        clear_credentials(context_name)
+        clear_credentials(credentials_file, context_name)
         print(f"[green]✓[/green] Cleared credentials for current context '{escape(context_name)}'")
 
 

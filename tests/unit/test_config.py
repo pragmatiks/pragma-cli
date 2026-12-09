@@ -1,5 +1,7 @@
 """Unit tests of the CLI configuration model, its parsing and context selection."""
 
+from pathlib import Path
+
 import pytest
 
 from pragma_cli.config import (
@@ -21,6 +23,8 @@ CONFIG = PragmaConfig(
         "local": ContextConfig(api_url="http://localhost:8000", project="demo"),
     },
 )
+
+CONFIG_FILE = Path("/home/user/.config/pragma/config")
 
 
 def test_explicit_auth_url_wins():
@@ -60,19 +64,19 @@ def test_config_text_parses():
         "    project: demo\n"
     )
 
-    assert parse_config_text(text) == CONFIG
+    assert parse_config_text(text, CONFIG_FILE) == CONFIG
 
 
 def test_invalid_yaml_is_malformed():
     """Text that is not YAML is a malformed configuration."""
     with pytest.raises(MalformedConfigError, match="is malformed"):
-        parse_config_text("contexts: [default")
+        parse_config_text("contexts: [default", CONFIG_FILE)
 
 
 def test_config_missing_fields_is_malformed():
     """YAML that misses a required field is a malformed configuration."""
     with pytest.raises(MalformedConfigError, match="current_context"):
-        parse_config_text("contexts: {}\n")
+        parse_config_text("contexts: {}\n", CONFIG_FILE)
 
 
 def test_select_existing_context():

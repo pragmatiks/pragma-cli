@@ -7,6 +7,7 @@ without exiting.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 import httpx
@@ -15,7 +16,6 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
-from pragma_cli.config import CONFIG_PATH
 from pragma_cli.credentials import extract_client_token
 from pragma_cli.exit_codes import (
     FAILURE_EXIT_CODE,
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
     import jsonschema
     from pragma_sdk import PragmaClient
+
+    from pragma_cli.config import ConfigPaths
 
 
 LOGIN_REQUIRED_MESSAGE = "Not authenticated. Run 'pragma auth login' to authenticate."
@@ -470,16 +472,36 @@ def format_os_error_reason(error: OSError) -> str:
     return error.strerror or type(error).__name__
 
 
-def report_os_error(error: OSError) -> NoReturn:
+def format_file_error_hint(failing_path: Path, config_paths: ConfigPaths) -> str:
+    """Format the hint printed under an operating system error naming a file.
+
+    Args:
+        failing_path: The path the error names.
+        config_paths: Where the configuration directory is.
+
+    Returns:
+        A hint to check permissions and that the directory exists, which
+        also points at ``XDG_CONFIG_HOME`` when the path is the
+        configuration directory or inside it. Not escaped for Rich markup.
+    """
+    hint = "Check file permissions and that the directory exists."
+
+    if failing_path.is_relative_to(config_paths.directory):
+        return f"{hint} You can set XDG_CONFIG_HOME to override the default config location."
+
+    return hint
+
+
+def report_os_error(error: OSError, config_paths: ConfigPaths) -> NoReturn:
     """Print an operating system error and exit.
 
-    An error naming a file is a local file error: it prints that path, with
-    a hint about ``XDG_CONFIG_HOME`` when the path is the config file or its
-    directory. Any other OS error, such as a port already in use, is a
+    An error naming a file is a local file error: it prints that path and
+    a hint. Any other OS error, such as a port already in use, is a
     failure.
 
     Args:
         error: OS error raised by a local file or system operation.
+        config_paths: Where the configuration directory is, for the hint.
 
     Raises:
         typer.Exit: With ``INPUT_ERROR_EXIT_CODE`` for an error naming a
@@ -491,13 +513,6 @@ def report_os_error(error: OSError) -> NoReturn:
 
     failing_path = str(error.filename)
     error_console.print(f"[red]Error:[/red] could not access {escape(failing_path)}: {escape(str(error))}")
-
-    if failing_path in (str(CONFIG_PATH), str(CONFIG_PATH.parent)):
-        error_console.print(
-            "[dim]Check file permissions and that the directory exists. "
-            "You can set XDG_CONFIG_HOME to override the default config location.[/dim]"
-        )
-    else:
-        error_console.print("[dim]Check file permissions and that the directory exists.[/dim]")
+    error_console.print(f"[dim]{escape(format_file_error_hint(Path(failing_path), config_paths))}[/dim]")
 
     raise typer.Exit(INPUT_ERROR_EXIT_CODE) from error
