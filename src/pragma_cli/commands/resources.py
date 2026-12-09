@@ -443,12 +443,12 @@ def inline_file_reference(path_str: str, base_dir: Path) -> tuple[Path, bytes]:
 
 
 def plan_resource_file_references(resource: dict, base_dir: Path) -> tuple[dict, PlannedFileUpload | None]:
-    """Prepare a resource document for submission without side effects.
+    """Prepare a resource document for submission, sending nothing.
 
     For pragma/file resources with an @path reference, checks the
     referenced file and returns it as a planned upload, without reading
-    its bytes. For all other resources, recursively resolves @path strings in the
-    config into file contents (text) inline.
+    its bytes. For all other resources, reads every file an @path string
+    in the config names and inlines its text (:func:`inline_file_references`).
 
     Args:
         resource: Resource dictionary from YAML.
@@ -475,19 +475,19 @@ def plan_resource_file_references(resource: dict, base_dir: Path) -> tuple[dict,
     config = resource.get("config")
     if config and isinstance(config, dict):
         resolved_resource = resource.copy()
-        resolved_resource["config"] = resolve_at_references_pure(config, base_dir)
+        resolved_resource["config"] = inline_file_references(config, base_dir)
         return resolved_resource, None
 
     return resource, None
 
 
-def resolve_at_references_pure(value: object, base_dir: Path) -> object:
-    """Side-effect-free recursive ``@path`` resolver.
+def inline_file_references(value: object, base_dir: Path) -> object:
+    """Replace every ``@path`` string in a config value, at any depth, with the text of the file it names.
 
-    Raises ``ValueError`` for any path that escapes the manifest
-    directory (absolute, ``..`` traversal, symlink escape), for
-    missing/unreadable files, and for files whose bytes are not
-    valid UTF-8, so bulk planning can aggregate failures before any
+    Reads each referenced file. Raises ``ValueError`` for any path that
+    escapes the manifest directory (absolute, ``..`` traversal, symlink
+    escape), for missing/unreadable files, and for files whose bytes are
+    not valid UTF-8, so bulk planning can aggregate failures before any
     network calls are made. The caller is expected to catch
     ``ValueError`` and surface it as a plan error.
 
@@ -503,10 +503,10 @@ def resolve_at_references_pure(value: object, base_dir: Path) -> object:
             escapes the manifest directory, or is not valid UTF-8.
     """
     if isinstance(value, dict):
-        return {k: resolve_at_references_pure(v, base_dir) for k, v in value.items()}
+        return {k: inline_file_references(v, base_dir) for k, v in value.items()}
 
     if isinstance(value, list):
-        return [resolve_at_references_pure(item, base_dir) for item in value]
+        return [inline_file_references(item, base_dir) for item in value]
 
     if isinstance(value, str) and value.startswith("@"):
         path_str = value[1:]

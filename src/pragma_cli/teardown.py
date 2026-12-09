@@ -154,6 +154,45 @@ def compute_observed_state(present: Mapping[str, dict], resource_id: str) -> Lif
     return LifecycleState(present[resource_id]["lifecycle_state"])
 
 
+def find_failed_resource(present: Mapping[str, dict], resource_ids: Iterable[str]) -> str | None:
+    """Find the first resource, by identity, that the last poll lists as ``failed``.
+
+    Args:
+        present: Resources the last poll listed, by identity.
+        resource_ids: Identities of the resources to check.
+
+    Returns:
+        The lowest identity among the resources listed as ``failed``, or None
+        when none is.
+    """
+    for resource_id in sorted(resource_ids):
+        if compute_observed_state(present, resource_id) == LifecycleState.FAILED:
+            return resource_id
+
+    return None
+
+
+def compute_settled_states(
+    present: Mapping[str, dict], resource_ids: Iterable[str], settled_labels: Mapping[LifecycleState, str]
+) -> dict[str, LifecycleState]:
+    """Pick the resources the last poll shows settled, with the state each settled in.
+
+    A resource the poll did not list counts as deleted
+    (:func:`compute_observed_state`).
+
+    Args:
+        present: Resources the last poll listed, by identity.
+        resource_ids: Identities of the resources still tearing down.
+        settled_labels: Each state a torn-down resource settles in.
+
+    Returns:
+        Each resource whose observed state is one of ``settled_labels``,
+        under its identity, with that state.
+    """
+    observed = {resource_id: compute_observed_state(present, resource_id) for resource_id in resource_ids}
+    return {resource_id: state for resource_id, state in observed.items() if state in settled_labels}
+
+
 def has_failed_blocker(blockers: list[Blocker], present: Mapping[str, dict]) -> bool:
     """Tell whether a deletion waits for a resource that is ``failed``.
 
@@ -168,7 +207,7 @@ def has_failed_blocker(blockers: list[Blocker], present: Mapping[str, dict]) -> 
     Returns:
         True when any blocker names a listed resource that is ``failed``.
     """
-    return any(compute_observed_state(present, blocker.resource) == LifecycleState.FAILED for blocker in blockers)
+    return find_failed_resource(present, [blocker.resource for blocker in blockers]) is not None
 
 
 def format_owner_id(owner: Mapping[str, str]) -> str:
@@ -278,17 +317,16 @@ def watch_teardown(
 
     while remaining:
         present = map_resources_by_id(project.list_resources())
-        observed = {resource_id: compute_observed_state(present, resource_id) for resource_id in remaining}
-        settled = {resource_id: state for resource_id, state in observed.items() if state in settled_labels}
+        settled = compute_settled_states(present, remaining, settled_labels)
 
         for resource_id in sorted(settled):
             console.print(f"  [green]{settled_labels[settled[resource_id]]}[/green] {resource_id}")
         requested_state = settled.get(requested_id, requested_state)
         remaining -= settled.keys()
 
-        for resource_id in sorted(remaining):
-            if observed[resource_id] == LifecycleState.FAILED:
-                raise_teardown_failure(present, resource_id, requested_id)
+        failed_id = find_failed_resource(present, remaining)
+        if failed_id is not None:
+            raise_teardown_failure(present, failed_id, requested_id)
 
         if not remaining:
             break
