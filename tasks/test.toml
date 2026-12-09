@@ -12,3 +12,4 @@ file = "scripts/tasks/test_unit.sh"
 description = "Run the integration tests (commands invoked in process, local I/O only) with the redundancy check and a 120 s run ceiling"
 depends = ["install:python"]
 file = "scripts/tasks/test_integration.sh"
+env = { COLUMNS = "80", NO_COLOR = "1", TERM = "dumb", FORCE_COLOR = false, TTY_COMPATIBLE = false }
