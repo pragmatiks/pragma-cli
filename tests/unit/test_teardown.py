@@ -1,9 +1,16 @@
 """Unit tests of what a watched teardown decides from the resources a poll lists."""
 
 import pytest
-from pragma_sdk import Blocker, ResourceFailedError
+from pragma_sdk import Blocker, LifecycleState, ResourceFailedError
 
-from pragma_cli.teardown import TeardownBlockedError, has_failed_blocker, map_resources_by_id, raise_teardown_failure
+from pragma_cli.teardown import (
+    DEACTIVATION_SETTLED_LABELS,
+    TeardownBlockedError,
+    compute_settled_states,
+    has_failed_blocker,
+    map_resources_by_id,
+    raise_teardown_failure,
+)
 
 
 BUCKET_ID = "aws/bucket/logs"
@@ -14,6 +21,9 @@ POLICY_ID = "aws/policy/logs-read"
 
 BLOCKED_MESSAGE = "aws/bucket/logs cannot finish deleting: aws/policy/logs-read failed."
 """The bucket's blocked message for the failed policy."""
+
+ROLE_ID = "aws/role/logs-writer"
+"""A resource the bucket's teardown reaches, which no poll lists."""
 
 OWNER = {"provider": "aws", "resource": "bucket", "name": "logs"}
 """The bucket as the owner of the policy."""
@@ -77,6 +87,16 @@ def test_failed_blocker():
     assert has_failed_blocker([build_blocker(POLICY_ID)], present) is True
 
 
+def test_settled_states():
+    """A deactivation settles the resources back in draft or no longer listed, never one that failed."""
+    present = {BUCKET_ID: {"id": BUCKET_ID, "lifecycle_state": "draft"}, POLICY_ID: build_failed_policy(OWNER)}
+
+    assert compute_settled_states(present, [BUCKET_ID, POLICY_ID, ROLE_ID], DEACTIVATION_SETTLED_LABELS) == {
+        BUCKET_ID: LifecycleState.DRAFT,
+        ROLE_ID: LifecycleState.DELETED,
+    }
+
+
 def test_requested_resource_failure_is_its_own():
     """The requested resource failing raises its own failure, with its reason and listing."""
     policy = build_failed_policy(OWNER)
@@ -120,7 +140,7 @@ def test_unlisted_owner_failure_is_its_own():
 
 def test_owner_without_matching_blocker_failure_is_its_own():
     """A reached resource whose owner's blockers name another resource failing raises its own failure."""
-    present = {BUCKET_ID: build_bucket("aws/role/logs-writer"), POLICY_ID: build_failed_policy(OWNER)}
+    present = {BUCKET_ID: build_bucket(ROLE_ID), POLICY_ID: build_failed_policy(OWNER)}
 
     with pytest.raises(ResourceFailedError, match=f"Resource {POLICY_ID} failed: access denied"):
         raise_teardown_failure(present, POLICY_ID, None)
