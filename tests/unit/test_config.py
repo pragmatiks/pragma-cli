@@ -1,15 +1,17 @@
 """Unit tests of the CLI configuration model, its parsing and context selection."""
 
+import re
 from pathlib import Path
 
 import pytest
 
 from pragma_cli.config import (
+    ConfigPaths,
     ContextConfig,
     MalformedConfigError,
     PragmaConfig,
     UnknownContextError,
-    default_config,
+    compute_config_paths,
     is_valid_api_url,
     parse_config_text,
     select_context,
@@ -25,6 +27,15 @@ CONFIG = PragmaConfig(
 )
 
 CONFIG_FILE = Path("/home/user/.config/pragma/config")
+
+
+def refuse_home() -> Path:
+    """Stand in for the home directory lookup where ``XDG_CONFIG_HOME`` makes it unneeded.
+
+    Raises:
+        AssertionError: Always, so a test fails when the home directory is looked up.
+    """
+    raise AssertionError("the home directory was looked up")
 
 
 def test_explicit_auth_url_wins():
@@ -44,12 +55,28 @@ def test_api_host_derives_app_host():
     assert ContextConfig(api_url="https://api.pragmatiks.io").derive_auth_url() == "https://app.pragmatiks.io"
 
 
-def test_default_config_targets_production():
-    """The built-in configuration holds one default context on the production API."""
-    assert default_config() == PragmaConfig(
+def test_config_paths_follow_xdg_config_home():
+    """The paths sit under ``XDG_CONFIG_HOME/pragma``, else ``~/.config/pragma``, home looked up only then."""
+    assert compute_config_paths("/xdg", refuse_home) == ConfigPaths(
+        directory=Path("/xdg/pragma"),
+        config_file=Path("/xdg/pragma/config"),
+        lock_file=Path("/xdg/pragma/config.lock"),
+        credentials_file=Path("/xdg/pragma/credentials"),
+    )
+    assert [compute_config_paths(unset, lambda: Path("/home/user")).directory for unset in (None, "")] == [
+        Path("/home/user/.config/pragma"),
+        Path("/home/user/.config/pragma"),
+    ]
+
+
+def test_blank_config_text_is_the_default_config():
+    """Empty or whitespace-only text is the built-in configuration: one default context on the production API."""
+    default = PragmaConfig(
         current_context="default",
         contexts={"default": ContextConfig(api_url="https://api.pragmatiks.io")},
     )
+
+    assert [parse_config_text(text, CONFIG_FILE) for text in ("", " \n\t")] == [default, default]
 
 
 def test_config_text_parses():
@@ -68,8 +95,8 @@ def test_config_text_parses():
 
 
 def test_invalid_yaml_is_malformed():
-    """Text that is not YAML is a malformed configuration."""
-    with pytest.raises(MalformedConfigError, match="is malformed"):
+    """Text that is not YAML is a malformed configuration, named by the path it was read from."""
+    with pytest.raises(MalformedConfigError, match=re.escape(f"config file at {CONFIG_FILE} is malformed")):
         parse_config_text("contexts: [default", CONFIG_FILE)
 
 
