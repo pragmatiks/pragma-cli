@@ -484,12 +484,9 @@ def plan_resource_file_references(resource: dict, base_dir: Path) -> tuple[dict,
 def inline_file_references(value: object, base_dir: Path) -> object:
     """Replace every ``@path`` string in a config value, at any depth, with the text of the file it names.
 
-    Reads each referenced file. Raises ``ValueError`` for any path that
-    escapes the manifest directory (absolute, ``..`` traversal, symlink
-    escape), for missing/unreadable files, and for files whose bytes are
-    not valid UTF-8, so bulk planning can aggregate failures before any
-    network calls are made. The caller is expected to catch
-    ``ValueError`` and surface it as a plan error.
+    Reads each referenced file; makes no network calls. A path escapes the
+    manifest directory when it is absolute, uses ``..`` traversal or
+    follows a symlink outside it.
 
     Args:
         value: Any value from a config structure (dict, list, str, etc.).

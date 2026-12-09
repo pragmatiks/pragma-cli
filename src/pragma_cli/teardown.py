@@ -154,7 +154,7 @@ def compute_observed_state(present: Mapping[str, dict], resource_id: str) -> Lif
     return LifecycleState(present[resource_id]["lifecycle_state"])
 
 
-def find_failed_resource(present: Mapping[str, dict], resource_ids: Iterable[str]) -> str | None:
+def find_failed_resource_id(present: Mapping[str, dict], resource_ids: Iterable[str]) -> str | None:
     """Find the first resource, by identity, that the last poll lists as ``failed``.
 
     Args:
@@ -207,7 +207,7 @@ def has_failed_blocker(blockers: list[Blocker], present: Mapping[str, dict]) -> 
     Returns:
         True when any blocker names a listed resource that is ``failed``.
     """
-    return find_failed_resource(present, [blocker.resource for blocker in blockers]) is not None
+    return find_failed_resource_id(present, [blocker.resource for blocker in blockers]) is not None
 
 
 def format_owner_id(owner: Mapping[str, str]) -> str:
@@ -324,7 +324,7 @@ def watch_teardown(
         requested_state = settled.get(requested_id, requested_state)
         remaining -= settled.keys()
 
-        failed_id = find_failed_resource(present, remaining)
+        failed_id = find_failed_resource_id(present, remaining)
         if failed_id is not None:
             raise_teardown_failure(present, failed_id, requested_id)
 
