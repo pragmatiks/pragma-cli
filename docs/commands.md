@@ -85,7 +85,7 @@ The context (`--context`/`PRAGMA_CONTEXT`) is resolved when a command first need
 ## Configuration
 
 - Configuration directory: `$XDG_CONFIG_HOME/pragma`, or `~/.config/pragma` when `XDG_CONFIG_HOME` is unset or empty, resolved each time a command runs; the SDK finds the credentials file by the same directory rule
-- `config`: the config file
+- `config`: the config file; a missing, empty or whitespace-only config file reads as the built-in `default` context, and any other text that is not a valid config is malformed config, an input error
 - `config.lock`: the lock held while the config file is read or written
 - `credentials`: the tokens `auth login` saves, one per context; the CLI always writes it readable only by its owner (mode 0600), replacing the file in one step, and creates a missing configuration directory for it readable only by its owner (mode 0700)
 - `pragma config current-context` - Show the active context (honoring `--context`), its API and Auth URLs, and `Project: <project> (source: --project flag|PRAGMA_PROJECT env var|context default)`, or `Project: none set`
