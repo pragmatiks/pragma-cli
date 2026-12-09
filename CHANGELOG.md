@@ -1,5 +1,16 @@
 # Changelog
 
+## v20.0.3 (2026-12-09)
+
+### Fix
+
+- drop the always-null author kind from provider output (PRA-987)
+
+### Refactor
+
+- name the failed resource finder after the id it returns and trim the @path inliner docstring (PRA-987)
+- inject the watch clocks, extract the teardown poll decisions and rename the @path inliner (PRA-987)
+
 ## v20.0.2 (2026-12-09)
 
 ### Fix
