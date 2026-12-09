@@ -1,15 +1,17 @@
 """Unit tests of how API, request, response and file errors are described."""
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
-from pragma_cli.config import PragmaConfig
+from pragma_cli.config import ConfigPaths, PragmaConfig
 from pragma_cli.errors import (
     LOGIN_REQUIRED_MESSAGE,
     format_api_error,
+    format_file_error_hint,
     format_os_error_reason,
     format_request_base_url,
     format_request_failure,
@@ -21,6 +23,14 @@ from pragma_cli.errors import (
 
 REQUEST = httpx.Request("GET", "https://api.pragmatiks.io/resources")
 """The request every error below was raised for."""
+
+CONFIG_PATHS = ConfigPaths(
+    directory=Path("/home/user/.config/pragma"),
+    config_file=Path("/home/user/.config/pragma/config"),
+    lock_file=Path("/home/user/.config/pragma/config.lock"),
+    credentials_file=Path("/home/user/.config/pragma/credentials"),
+)
+"""The configuration paths the file error hints below compare against."""
 
 
 def build_status_error(response: httpx.Response) -> httpx.HTTPStatusError:
@@ -199,3 +209,22 @@ def test_os_error_reason():
     errors = [PermissionError(13, "Permission denied"), IsADirectoryError()]
 
     assert [format_os_error_reason(error) for error in errors] == ["Permission denied", "IsADirectoryError"]
+
+
+def test_configuration_directory_error_hints_at_xdg_config_home():
+    """An error naming the configuration directory or a file in it also points at XDG_CONFIG_HOME."""
+    failing_paths = [CONFIG_PATHS.directory, CONFIG_PATHS.config_file, CONFIG_PATHS.credentials_file]
+    hint = (
+        "Check file permissions and that the directory exists. "
+        "You can set XDG_CONFIG_HOME to override the default config location."
+    )
+
+    assert [format_file_error_hint(path, CONFIG_PATHS) for path in failing_paths] == [hint, hint, hint]
+
+
+def test_other_file_error_hint():
+    """An error naming a file outside the configuration directory only asks to check permissions and the directory."""
+    failing_paths = [Path("/home/user/manifest.yaml"), Path("/home/user/.config/pragma-other/config")]
+    hint = "Check file permissions and that the directory exists."
+
+    assert [format_file_error_hint(path, CONFIG_PATHS) for path in failing_paths] == [hint, hint]
