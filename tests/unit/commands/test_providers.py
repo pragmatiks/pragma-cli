@@ -195,23 +195,17 @@ def test_history_transitions():
 
 def test_provider_summary():
     """A catalog entry's summary carries its identity, description, author, tags, latest version and install count."""
-    summary = provider_summary_to_dict(PROVIDER)
-    author = summary.pop("author")
-
-    assert (author["organization_id"], author["display_name"], summary) == (
-        "org-1",
-        "Acme",
-        {
-            "prefix": "acme",
-            "name": "storage",
-            "canonical": "acme/storage",
-            "display_name": "Storage",
-            "description": "Buckets and their policies.",
-            "tags": ["storage"],
-            "latest_version": "1.2.0",
-            "install_count": 3,
-        },
-    )
+    assert provider_summary_to_dict(PROVIDER) == {
+        "prefix": "acme",
+        "name": "storage",
+        "canonical": "acme/storage",
+        "display_name": "Storage",
+        "description": "Buckets and their policies.",
+        "author": {"organization_id": "org-1", "display_name": "Acme"},
+        "tags": ["storage"],
+        "latest_version": "1.2.0",
+        "install_count": 3,
+    }
 
 
 def test_provider_detail():
