@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      checks: write
       contents: write
       pull-requests: write
 
@@ -104,7 +105,19 @@ jobs:
           exit 1
 
       - name: Run the CI gate against the new SDK
+        if: steps.major.outputs.crosses == 'false'
         run: mise run check:ci
+
+      - name: Run the unit and integration tests against the new SDK
+        id: tests
+        if: steps.major.outputs.crosses == 'false'
+        run: |
+          index="$(mktemp)"
+          cp "$(git rev-parse --git-path index)" "$index"
+          GIT_INDEX_FILE="$index" git add --all
+          echo "tree=$(GIT_INDEX_FILE="$index" git write-tree)" >> "$GITHUB_OUTPUT"
+          rm -f "$index"
+          mise run test
 
       - name: Commit changes
         id: commit
@@ -121,6 +134,7 @@ jobs:
           fi
 
       - name: Create PR
+        id: pr
         if: steps.commit.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -137,17 +151,57 @@ jobs:
             GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
             GIT_CONFIG_VALUE_0="$AUTHORIZATION" \
             git push origin "${BRANCH}"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
           BODY="Automated SDK dependency update to v${SDK_VERSION}."
           if [ "$CROSSES_MAJOR" = "true" ]; then
             BODY="${BODY}
 
-          SDK major bump from \`${LOCKED_SDK_VERSION}\`: this pull request waits for review. Adapt the CLI on this branch, run \`mise run check\`, then merge it; the merge starts Publish."
+          SDK major bump from \`${LOCKED_SDK_VERSION}\`: this pull request waits for review. Adapt the CLI on this branch, run \`mise run check\` and \`mise run test\`, then merge it; the merge starts Publish.
+
+          Push to this branch (or close and reopen the pull request) so CI runs; the required checks report only on a run started by a person or pragma-ci-bot."
           fi
 
           gh pr create \
             --title "fix(deps): update pragmatiks-sdk to v${SDK_VERSION}" \
             --body "$BODY"
+          echo "opened=true" >> "$GITHUB_OUTPUT"
+
+      - name: Report the CI gate and the test run on the pull request's commit
+        if: steps.pr.outputs.opened == 'true' && steps.major.outputs.crosses == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.pr.outputs.sha }}
+          TESTED_TREE: ${{ steps.tests.outputs.tree }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "${SHA}" ]; then
+            echo "::error::HEAD is not the pull request's commit ${SHA}"
+            exit 1
+          fi
+          if [ "$(git rev-parse 'HEAD^{tree}')" != "${TESTED_TREE}" ]; then
+            echo "::error::The pull request's commit is not the tree mise run test ran on"
+            exit 1
+          fi
+          if ! git diff --quiet HEAD --; then
+            echo "::error::Tracked files changed after the commit"
+            exit 1
+          fi
+
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+            -f name="Unit and integration tests" \
+            -f head_sha="${SHA}" \
+            -f status=completed \
+            -f conclusion=success \
+            -f "output[title]=Ran in Update SDK" \
+            -f "output[summary]=mise run test passed in run ${GITHUB_RUN_ID} on this commit's tree"
+
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/check-runs" \
+            -f name="Check, pre-commit and lint" \
+            -f head_sha="${SHA}" \
+            -f status=completed \
+            -f conclusion=success \
+            -f "output[title]=Ran in Update SDK" \
+            -f "output[summary]=mise run check:ci passed in run ${GITHUB_RUN_ID} on this commit's tree"
 
       - name: Merge PR and start the release
         if: steps.commit.outputs.has_changes == 'true' && steps.major.outputs.crosses == 'false'

@@ -1,0 +1,14 @@
+[test]
+description = "Run the unit tests, then the integration tests"
+extends = "bash"
+run = [{ task = "test:unit" }, { task = "test:integration" }]
+
+["test:unit"]
+description = "Run the unit tests (pure decision functions, no I/O) with the redundancy check and a 30 s run ceiling"
+depends = ["install:python"]
+file = "scripts/tasks/test_unit.sh"
+
+["test:integration"]
+description = "Run the integration tests (commands invoked in process, local I/O only) with the redundancy check and a 120 s run ceiling"
+depends = ["install:python"]
+file = "scripts/tasks/test_integration.sh"
