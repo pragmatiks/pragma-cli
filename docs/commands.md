@@ -83,6 +83,11 @@ Errors and warnings go to stderr; command output, including `-o json`, stays on 
 The context (`--context`/`PRAGMA_CONTEXT`) is resolved when a command first needs the API client, so `pragma config` commands work while it names a context that does not exist yet (`PRAGMA_CONTEXT=new pragma config set-context new --api-url ...`).
 
 ## Configuration
+
+- Configuration directory: `$XDG_CONFIG_HOME/pragma`, or `~/.config/pragma` when `XDG_CONFIG_HOME` is unset or empty, resolved each time a command runs; the SDK finds the credentials file by the same directory rule
+- `config`: the config file
+- `config.lock`: the lock held while the config file is read or written
+- `credentials`: the tokens `auth login` saves, one per context; the CLI always writes it readable only by its owner (mode 0600), replacing the file in one step, and creates a missing configuration directory for it readable only by its owner (mode 0700)
 - `pragma config current-context` - Show the active context (honoring `--context`), its API and Auth URLs, and `Project: <project> (source: --project flag|PRAGMA_PROJECT env var|context default)`, or `Project: none set`
 - `pragma projects current [-o table|json|yaml]` - Print the project commands target as `<project> (source: ...)` with the same labels, or `none set`; `-o json|yaml` prints `{"project": <project>|null, "source": <label>|null}`
 - In both, a flag or env var project other than the context default also prints `Warning: context '<context>' default project is '<default>'|none set; commands use '<project>' from <source>.` on stderr; success
