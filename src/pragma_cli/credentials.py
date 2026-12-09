@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pragma_cli.config import atomic_write
+
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -50,20 +52,32 @@ def parse_credentials_text(text: str) -> dict[str, str]:
 
 
 def write_credentials(credentials_file: Path, credentials: dict[str, str]) -> None:
-    """Write each context's token to the credentials file, readable only by its owner.
+    """Replace the credentials file with each context's token, readable only by its owner.
+
+    The new file has mode 0600 from the moment it is created, so no other
+    user can read a token, even briefly. It replaces the credentials file
+    in one step: a failed write keeps the previous file, and a symlink at
+    ``credentials_file`` is replaced, not followed.
 
     Args:
-        credentials_file: Path of the credentials file.
+        credentials_file: Path of the credentials file; its directory must
+            exist.
         credentials: Each context name with its token.
     """
-    with open(credentials_file, "w") as handle:
-        handle.write("".join(f"{key}={value}\n" for key, value in credentials.items()))
-
-    credentials_file.chmod(0o600)
+    atomic_write(
+        credentials_file,
+        "".join(f"{context_name}={token}\n" for context_name, token in credentials.items()),
+        0o600,
+    )
 
 
 def save_credentials(credentials_file: Path, token: str, context_name: str = "default") -> None:
     """Save a context's session token to the credentials file, keeping every other context's token.
+
+    The credentials file is replaced in one step and is readable only by
+    its owner (mode 0600); a symlink at ``credentials_file`` is replaced,
+    not followed. The configuration directory, when this call creates it,
+    is readable only by its owner (mode 0700).
 
     Args:
         credentials_file: Path of the credentials file.
@@ -74,7 +88,7 @@ def save_credentials(credentials_file: Path, token: str, context_name: str = "de
         OSError: If the credentials file or its directory cannot be read,
             created or written.
     """  # noqa: DOC502
-    credentials_file.parent.mkdir(parents=True, exist_ok=True)
+    credentials_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     credentials = {}
 

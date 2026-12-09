@@ -290,42 +290,41 @@ def config_lock(config_paths: ConfigPaths, exclusive: bool) -> Iterator[None]:
         lock_handle.close()
 
 
-def atomic_write(config_file: Path, text: str) -> None:
-    """Atomically replace the config file with ``text``.
+def atomic_write(destination: Path, text: str, mode: int) -> None:
+    """Atomically replace ``destination`` with a file holding ``text``.
 
-    Writes to a sibling tempfile, fsyncs the tempfile, atomically
-    renames it over the destination, and fsyncs the parent directory
-    so the rename itself is durable across a power loss. Without the
-    directory fsync the rename can be reordered on some filesystems
-    and a crash leaves the config file missing entirely — even though
-    the tempfile's bytes made it to disk.
+    The text goes to a temporary file in the same directory, which is
+    created readable only by its owner and set to ``mode`` before any text
+    is written, is synced to disk, and then replaces ``destination`` in one
+    step that survives a power loss. Readers see the previous file or the
+    new one, never a partial write; a failed write leaves the previous file
+    in place. A symlink at ``destination`` is replaced, not followed.
 
     Args:
-        config_file: Path of the config file to replace.
-        text: Serialized config contents.
+        destination: Path of the file to replace; its directory must exist.
+        text: Contents to write.
+        mode: Permission bits of the new file.
     """
-    config_file.parent.mkdir(parents=True, exist_ok=True)
-
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=config_file.name + ".",
+    descriptor, temporary_path = tempfile.mkstemp(
+        prefix=destination.name + ".",
         suffix=".tmp",
-        dir=str(config_file.parent),
+        dir=str(destination.parent),
     )
     try:
-        with os.fdopen(fd, "w") as tmp_handle:
-            tmp_handle.write(text)
-            tmp_handle.flush()
-            os.fsync(tmp_handle.fileno())
-        os.replace(tmp_path, config_file)
-        config_file.chmod(0o644)
+        with os.fdopen(descriptor, "w") as temporary_handle:
+            os.fchmod(temporary_handle.fileno(), mode)
+            temporary_handle.write(text)
+            temporary_handle.flush()
+            os.fsync(temporary_handle.fileno())
+        os.replace(temporary_path, destination)
     except Exception:
         try:
-            os.unlink(tmp_path)
+            os.unlink(temporary_path)
         except OSError:
             pass
         raise
 
-    fsync_directory(config_file.parent)
+    fsync_directory(destination.parent)
 
 
 def fsync_directory(directory: Path) -> None:
@@ -406,7 +405,7 @@ def update_config() -> Iterator[PragmaConfig]:
 
         yield config
 
-        atomic_write(config_paths.config_file, yaml.safe_dump(config.model_dump()))
+        atomic_write(config_paths.config_file, yaml.safe_dump(config.model_dump()), 0o644)
 
 
 def get_current_context(context_name: str | None = None) -> tuple[str, ContextConfig]:
