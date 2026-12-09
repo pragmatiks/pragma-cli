@@ -10,6 +10,7 @@ from pragma_sdk.config import load_credentials
 from rich.console import Console
 
 from pragma_cli import get_client
+from pragma_cli.config import resolve_config_paths
 from pragma_cli.credentials import clear_credentials, extract_client_token
 from pragma_cli.errors import error_console, require_auth
 
@@ -76,6 +77,6 @@ def delete_account(
     client.delete_account()
 
     if clears_credential:
-        clear_credentials(context_name)
+        clear_credentials(resolve_config_paths().credentials_file, context_name)
 
     console.print("[green]✓[/green] Account deleted.")

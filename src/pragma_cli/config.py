@@ -6,8 +6,9 @@ import fcntl
 import os
 import stat
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -35,22 +36,58 @@ class UnknownContextError(ValueError):
         )
 
 
-def resolve_config_dir() -> Path:
-    """Get the configuration directory following XDG Base Directory specification.
+@dataclass(frozen=True)
+class ConfigPaths:
+    """Where the CLI keeps its configuration, its lock and its credentials.
+
+    Attributes:
+        directory: The configuration directory.
+        config_file: The config file holding the contexts.
+        lock_file: The lock file serializing access to the config file.
+        credentials_file: The file holding each context's session token.
+    """
+
+    directory: Path
+    config_file: Path
+    lock_file: Path
+    credentials_file: Path
+
+
+def compute_config_paths(xdg_config_home: str | None, resolve_home: Callable[[], Path]) -> ConfigPaths:
+    """Compute the configuration paths following the XDG Base Directory specification.
+
+    The directory rule matches the SDK's, which reads the credentials file
+    the CLI writes.
+
+    Args:
+        xdg_config_home: The ``XDG_CONFIG_HOME`` value; unset or empty
+            means ``~/.config``.
+        resolve_home: Returns the user's home directory; called only when
+            ``xdg_config_home`` is unset or empty.
 
     Returns:
-        Path to configuration directory (~/.config/pragma by default).
+        The paths under ``<XDG_CONFIG_HOME>/pragma``, else under
+        ``~/.config/pragma``.
     """
-    xdg_config_home = os.getenv("XDG_CONFIG_HOME")
-    if xdg_config_home:
-        return Path(xdg_config_home) / "pragma"
-    return Path.home() / ".config" / "pragma"
+    config_home = Path(xdg_config_home) if xdg_config_home else resolve_home() / ".config"
+    directory = config_home / "pragma"
+
+    return ConfigPaths(
+        directory=directory,
+        config_file=directory / "config",
+        lock_file=directory / "config.lock",
+        credentials_file=directory / "credentials",
+    )
 
 
-CONFIG_DIR = resolve_config_dir()
-CONFIG_PATH = CONFIG_DIR / "config"
-CONFIG_LOCK_PATH = CONFIG_DIR / "config.lock"
-CREDENTIALS_FILE = CONFIG_DIR / "credentials"
+def resolve_config_paths() -> ConfigPaths:
+    """Resolve the configuration paths from the environment at call time.
+
+    Returns:
+        The paths for the current ``XDG_CONFIG_HOME``, else for the home
+        directory, which is looked up only then.
+    """
+    return compute_config_paths(os.getenv("XDG_CONFIG_HOME"), Path.home)
 
 
 class ContextConfig(BaseModel):
@@ -95,11 +132,12 @@ def default_config() -> PragmaConfig:
     )
 
 
-def parse_config_text(text: str) -> PragmaConfig:
+def parse_config_text(text: str, config_file: Path) -> PragmaConfig:
     """Parse raw YAML into a validated PragmaConfig.
 
     Args:
         text: Raw config file contents.
+        config_file: Path the text was read from, named in the error.
 
     Returns:
         Validated PragmaConfig.
@@ -109,49 +147,53 @@ def parse_config_text(text: str) -> PragmaConfig:
     """
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise MalformedConfigError(f"config file at {CONFIG_PATH} is malformed: {e}") from e
+    except yaml.YAMLError as error:
+        raise MalformedConfigError(f"config file at {config_file} is malformed: {error}") from error
 
     try:
         return PragmaConfig.model_validate(data)
-    except ValidationError as e:
-        raise MalformedConfigError(f"config file at {CONFIG_PATH} is malformed: {e}") from e
+    except ValidationError as error:
+        raise MalformedConfigError(f"config file at {config_file} is malformed: {error}") from error
 
 
-def validate_lock_fd(fd: int) -> None:
-    """Validate that ``fd`` refers to a regular file and close it on failure.
+def validate_lock_descriptor(descriptor: int, lock_file: Path) -> None:
+    """Validate that ``descriptor`` refers to a regular file and close it on failure.
 
     Args:
-        fd: Already-opened lock file descriptor.
+        descriptor: Already-opened lock file descriptor.
+        lock_file: Path ``descriptor`` was opened from, named in the error.
 
     Raises:
-        RuntimeError: If the fd does not refer to a regular file. The
-            fd is closed before raising.
-        OSError: If ``os.fstat`` fails. The fd is closed before
+        RuntimeError: If the descriptor does not refer to a regular file.
+            The descriptor is closed before raising.
+        OSError: If ``os.fstat`` fails. The descriptor is closed before
             propagating.
     """
     try:
-        st = os.fstat(fd)
+        file_status = os.fstat(descriptor)
     except OSError:
-        os.close(fd)
+        os.close(descriptor)
         raise
 
-    if not stat.S_ISREG(st.st_mode):
-        os.close(fd)
+    if not stat.S_ISREG(file_status.st_mode):
+        os.close(descriptor)
         raise RuntimeError(
-            f"Refusing to use {CONFIG_LOCK_PATH}: not a regular file. "
+            f"Refusing to use {lock_file}: not a regular file. "
             "This may indicate tampering or a misconfigured config directory."
         )
 
 
-def open_lock_file_for_write() -> int:
+def open_lock_file_for_write(lock_file: Path) -> int:
     """Open the config lock file for writing, creating it if missing.
 
     Uses ``O_NOFOLLOW`` so an attacker cannot point ``config.lock`` at
     another file to break mutual exclusion. Verifies that the opened
-    fd refers to a regular file — ``ELOOP`` from the open itself
+    descriptor refers to a regular file — ``ELOOP`` from the open itself
     blocks symlink attacks, and the ``fstat`` check defends against
     directories, pipes, and device nodes pre-planted at the lock path.
+
+    Args:
+        lock_file: Path of the config lock file.
 
     Returns:
         File descriptor opened ``O_RDWR | O_CREAT | O_NOFOLLOW``.
@@ -160,16 +202,16 @@ def open_lock_file_for_write() -> int:
         RuntimeError: If the lock path is not a regular file.
         OSError: If the lock file cannot be created or opened.
     """  # noqa: DOC502
-    fd = os.open(
-        CONFIG_LOCK_PATH,
+    descriptor = os.open(
+        lock_file,
         os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
         0o600,
     )
-    validate_lock_fd(fd)
-    return fd
+    validate_lock_descriptor(descriptor, lock_file)
+    return descriptor
 
 
-def open_lock_file_for_read() -> int:
+def open_lock_file_for_read(lock_file: Path) -> int:
     """Open an existing config lock file for a shared read lock.
 
     Deliberately omits ``O_CREAT`` so the read path never writes to
@@ -179,6 +221,9 @@ def open_lock_file_for_read() -> int:
     back to lock-free reads on ``FileNotFoundError`` because the
     absence of the lock file implies no concurrent writer exists.
 
+    Args:
+        lock_file: Path of the config lock file.
+
     Returns:
         File descriptor opened ``O_RDONLY | O_NOFOLLOW``.
 
@@ -187,21 +232,21 @@ def open_lock_file_for_read() -> int:
         FileNotFoundError: If ``config.lock`` does not yet exist.
         OSError: If the lock file cannot be opened for any other reason.
     """  # noqa: DOC502
-    fd = os.open(
-        CONFIG_LOCK_PATH,
+    descriptor = os.open(
+        lock_file,
         os.O_RDONLY | os.O_NOFOLLOW,
     )
-    validate_lock_fd(fd)
-    return fd
+    validate_lock_descriptor(descriptor, lock_file)
+    return descriptor
 
 
 @contextmanager
-def config_lock(exclusive: bool) -> Iterator[None]:
+def config_lock(config_paths: ConfigPaths, exclusive: bool) -> Iterator[None]:
     """Acquire an advisory lock on the config lock file.
 
     Uses ``fcntl.flock`` on a sibling lock file opened with
     ``O_NOFOLLOW`` so the lock file cannot be swapped for a symlink
-    mid-hold. The fd is verified to refer to a regular file before
+    mid-hold. The descriptor is verified to refer to a regular file before
     locking. Serializes concurrent ``pragma`` invocations so readers
     cannot observe a truncated file and writers cannot lose each
     other's updates.
@@ -216,6 +261,7 @@ def config_lock(exclusive: bool) -> Iterator[None]:
     restricted NFS mounts, read-only containers).
 
     Args:
+        config_paths: Where the configuration directory and its lock file are.
         exclusive: ``True`` for a writer lock, ``False`` for a shared
             reader lock.
 
@@ -223,17 +269,17 @@ def config_lock(exclusive: bool) -> Iterator[None]:
         ``None`` — the caller performs file access while the lock is held.
     """
     if exclusive:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        fd = open_lock_file_for_write()
+        config_paths.directory.mkdir(parents=True, exist_ok=True)
+        descriptor = open_lock_file_for_write(config_paths.lock_file)
     else:
         try:
-            fd = open_lock_file_for_read()
+            descriptor = open_lock_file_for_read(config_paths.lock_file)
         except FileNotFoundError:
             yield
             return
 
     lock_op = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-    lock_handle = os.fdopen(fd, "r+" if exclusive else "r")
+    lock_handle = os.fdopen(descriptor, "r+" if exclusive else "r")
     try:
         fcntl.flock(lock_handle.fileno(), lock_op)
         try:
@@ -244,7 +290,7 @@ def config_lock(exclusive: bool) -> Iterator[None]:
         lock_handle.close()
 
 
-def atomic_write(text: str) -> None:
+def atomic_write(config_file: Path, text: str) -> None:
     """Atomically replace the config file with ``text``.
 
     Writes to a sibling tempfile, fsyncs the tempfile, atomically
@@ -255,22 +301,23 @@ def atomic_write(text: str) -> None:
     the tempfile's bytes made it to disk.
 
     Args:
+        config_file: Path of the config file to replace.
         text: Serialized config contents.
     """
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    config_file.parent.mkdir(parents=True, exist_ok=True)
 
     fd, tmp_path = tempfile.mkstemp(
-        prefix=CONFIG_PATH.name + ".",
+        prefix=config_file.name + ".",
         suffix=".tmp",
-        dir=str(CONFIG_PATH.parent),
+        dir=str(config_file.parent),
     )
     try:
         with os.fdopen(fd, "w") as tmp_handle:
             tmp_handle.write(text)
             tmp_handle.flush()
             os.fsync(tmp_handle.fileno())
-        os.replace(tmp_path, CONFIG_PATH)
-        CONFIG_PATH.chmod(0o644)
+        os.replace(tmp_path, config_file)
+        config_file.chmod(0o644)
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -278,14 +325,14 @@ def atomic_write(text: str) -> None:
             pass
         raise
 
-    fsync_directory(CONFIG_DIR)
+    fsync_directory(config_file.parent)
 
 
 def fsync_directory(directory: Path) -> None:
     """Flush a directory's metadata so a rename is durable on crash.
 
     Opens the directory with ``O_RDONLY | O_DIRECTORY`` and calls
-    ``os.fsync`` on the fd. Silently ignores platforms where the
+    ``os.fsync`` on its descriptor. Silently ignores platforms where the
     syscall is not supported (Windows) — the call is defensive
     hardening, not a correctness requirement on every OS.
 
@@ -293,26 +340,26 @@ def fsync_directory(directory: Path) -> None:
         directory: Directory whose metadata should be flushed.
     """
     try:
-        dir_fd = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY)
+        directory_descriptor = os.open(str(directory), os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return
 
     try:
-        os.fsync(dir_fd)
+        os.fsync(directory_descriptor)
     except OSError:
         pass
     finally:
-        os.close(dir_fd)
+        os.close(directory_descriptor)
 
 
 def load_config() -> PragmaConfig:
-    """Load config from ``~/.config/pragma/config`` under a shared lock.
+    """Load the config file under a shared lock.
 
-    Read path: never creates any on-disk state. If the config
-    directory or file does not exist, returns built-in defaults
-    without touching the filesystem. This keeps the CLI usable on
-    read-only home directories (CI sandboxes, read-only containers,
-    restricted NFS mounts).
+    Read path: never creates any on-disk state. If the config file
+    does not exist, returns built-in defaults without touching the
+    filesystem. This keeps the CLI usable on read-only home
+    directories (CI sandboxes, read-only containers, restricted NFS
+    mounts).
 
     Returns:
         PragmaConfig with contexts loaded from file, or default if not found.
@@ -320,26 +367,17 @@ def load_config() -> PragmaConfig:
     Raises:
         MalformedConfigError: If the config file exists but is corrupted.
     """  # noqa: DOC502
-    if not CONFIG_DIR.exists() or not CONFIG_PATH.exists():
+    config_paths = resolve_config_paths()
+
+    if not config_paths.config_file.exists():
         return default_config()
 
-    with config_lock(exclusive=False):
-        if not CONFIG_PATH.exists():
+    with config_lock(config_paths, exclusive=False):
+        if not config_paths.config_file.exists():
             return default_config()
-        text = CONFIG_PATH.read_text()
+        text = config_paths.config_file.read_text()
 
-    return parse_config_text(text)
-
-
-def save_config(config: PragmaConfig) -> None:
-    """Serialize and atomically persist ``config`` under an exclusive lock.
-
-    Args:
-        config: Config to persist.
-    """
-    text = yaml.safe_dump(config.model_dump())
-    with config_lock(exclusive=True):
-        atomic_write(text)
+    return parse_config_text(text, config_paths.config_file)
 
 
 @contextmanager
@@ -357,16 +395,18 @@ def update_config() -> Iterator[PragmaConfig]:
     Raises:
         MalformedConfigError: If the existing file is corrupted.
     """  # noqa: DOC502
-    with config_lock(exclusive=True):
-        if CONFIG_PATH.exists():
-            text = CONFIG_PATH.read_text()
-            config = parse_config_text(text) if text.strip() else default_config()
+    config_paths = resolve_config_paths()
+
+    with config_lock(config_paths, exclusive=True):
+        if config_paths.config_file.exists():
+            text = config_paths.config_file.read_text()
+            config = parse_config_text(text, config_paths.config_file) if text.strip() else default_config()
         else:
             config = default_config()
 
         yield config
 
-        atomic_write(yaml.safe_dump(config.model_dump()))
+        atomic_write(config_paths.config_file, yaml.safe_dump(config.model_dump()))
 
 
 def get_current_context(context_name: str | None = None) -> tuple[str, ContextConfig]:

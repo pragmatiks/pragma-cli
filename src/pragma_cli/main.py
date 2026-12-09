@@ -22,6 +22,7 @@ from pragma_cli.config import (
     MalformedConfigError,
     UnknownContextError,
     load_config,
+    resolve_config_paths,
 )
 from pragma_cli.errors import (
     report_api_error,
@@ -75,7 +76,7 @@ class ErrorHandlingGroup(TyperGroup):
         except BrokenPipeError:
             raise
         except OSError as e:
-            report_os_error(e)
+            report_os_error(e, resolve_config_paths())
 
 
 app = typer.Typer(cls=ErrorHandlingGroup, pretty_exceptions_enable=False)
@@ -140,14 +141,15 @@ def main(
     """Pragma CLI - Declarative resource management.
 
     Authentication (industry-standard pattern):
-      - CLI writes credentials: 'pragma auth login' stores tokens in ~/.config/pragma/credentials
+      - CLI writes credentials: 'pragma auth login' stores tokens in
+        $XDG_CONFIG_HOME/pragma/credentials (default ~/.config/pragma/credentials)
       - SDK reads credentials: Automatic token discovery via precedence chain
 
     Token Discovery Precedence:
       1. --token flag (explicit override)
       2. PRAGMA_AUTH_TOKEN_<CONTEXT> context-specific environment variable
       3. PRAGMA_AUTH_TOKEN environment variable
-      4. ~/.config/pragma/credentials file (from pragma auth login)
+      4. $XDG_CONFIG_HOME/pragma/credentials file (from pragma auth login)
       5. No authentication
     """
     loaded_config = load_config()
