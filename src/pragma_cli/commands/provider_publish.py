@@ -805,13 +805,18 @@ def is_replaced_publish(version: ProviderVersion, operation_id: str) -> bool:
     return version.operation_id != operation_id
 
 
-def compute_watch_end(version: ProviderVersion, watch_started_at: float) -> float:
+def compute_watch_end(
+    version: ProviderVersion, watch_started_at: float, *, now: datetime, monotonic_now: float
+) -> float:
     """Compute when the publish watch stops waiting for a version, on the monotonic clock.
 
     Args:
         version: The version as last read.
         watch_started_at: ``time.monotonic()`` reading taken when the upload
             finished, or the declaration when no upload was needed.
+        now: The current wall-clock time, timezone-aware, which the
+            version's ``operation_deadline_at`` is measured from.
+        monotonic_now: ``time.monotonic()`` reading taken at ``now``.
 
     Returns:
         ``watch_started_at`` plus ``ADMISSION_MINIMUM_WATCH_SECONDS``, or,
@@ -828,8 +833,8 @@ def compute_watch_end(version: ProviderVersion, watch_started_at: float) -> floa
     if deadline.tzinfo is None:
         deadline = deadline.replace(tzinfo=UTC)
 
-    seconds_to_deadline = (deadline - datetime.now(UTC)).total_seconds()
-    deadline_end = time.monotonic() + seconds_to_deadline + ADMISSION_DEADLINE_MARGIN_SECONDS
+    seconds_to_deadline = (deadline - now).total_seconds()
+    deadline_end = monotonic_now + seconds_to_deadline + ADMISSION_DEADLINE_MARGIN_SECONDS
     return max(minimum_end, deadline_end)
 
 
@@ -895,7 +900,9 @@ def watch_admission(
 
     try:
         while version.status not in SETTLED_VERSION_STATUSES:
-            remaining_seconds = compute_watch_end(version, watch_started_at) - time.monotonic()
+            monotonic_now = time.monotonic()
+            watch_end = compute_watch_end(version, watch_started_at, now=datetime.now(UTC), monotonic_now=monotonic_now)
+            remaining_seconds = watch_end - monotonic_now
 
             if remaining_seconds <= 0:
                 break
