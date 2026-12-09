@@ -140,11 +140,15 @@ def parse_config_text(text: str, config_file: Path) -> PragmaConfig:
         config_file: Path the text was read from, named in the error.
 
     Returns:
-        Validated PragmaConfig.
+        Validated PragmaConfig; the default config when the text is empty
+        or only whitespace.
 
     Raises:
         MalformedConfigError: If the text is invalid YAML or fails Pydantic validation.
     """
+    if not text.strip():
+        return default_config()
+
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as error:
@@ -399,7 +403,7 @@ def update_config() -> Iterator[PragmaConfig]:
     with config_lock(config_paths, exclusive=True):
         if config_paths.config_file.exists():
             text = config_paths.config_file.read_text()
-            config = parse_config_text(text, config_paths.config_file) if text.strip() else default_config()
+            config = parse_config_text(text, config_paths.config_file)
         else:
             config = default_config()
 
