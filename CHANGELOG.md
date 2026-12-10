@@ -1,5 +1,11 @@
 # Changelog
 
+## v20.0.6 (2026-12-10)
+
+### Fix
+
+- **deps**: update pragmatiks-sdk to v38.1.3 (#214)
+
 ## v20.0.5 (2026-12-10)
 
 ### Fix
