@@ -13,17 +13,21 @@ def resolve_completion_client(ctx: click.Context | None = None) -> PragmaClient 
     """Resolve a client for shell completion from the configured context.
 
     Args:
-        ctx: Click context whose root `--context` option selects the configuration context, or None for the current one.
+        ctx: Click context whose root `--context` option selects the configuration context and whose root
+            `--token` option overrides the stored credentials, or None for the current context's credentials.
 
     Returns:
         PragmaClient instance or None if configuration unavailable.
     """
     try:
         root_ctx = ctx.find_root() if ctx is not None else None
-        context = root_ctx.params.get("context") if root_ctx is not None else None
-        context_name, context_config = get_current_context(context)
-        if context_config is None:
-            return None
+        root_params = root_ctx.params if root_ctx is not None else {}
+        context_name, context_config = get_current_context(root_params.get("context"))
+        token = root_params.get("token")
+
+        if token:
+            return PragmaClient(base_url=context_config.api_url, auth_token=token)
+
         return PragmaClient(
             base_url=context_config.api_url,
             context=context_name,
