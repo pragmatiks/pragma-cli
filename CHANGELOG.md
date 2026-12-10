@@ -1,5 +1,11 @@
 # Changelog
 
+## v20.0.8 (2026-12-10)
+
+### Refactor
+
+- extract the plugin selection decisions from load_plugins (PRA-987)
+
 ## v20.0.7 (2026-12-10)
 
 ### Fix
