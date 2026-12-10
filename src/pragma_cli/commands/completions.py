@@ -56,21 +56,99 @@ def completion_provider_ids(ctx: click.Context, incomplete: str):
             yield provider.canonical
 
 
-def completion_resource_ids(ctx: click.Context, incomplete: str):
-    """Progressively complete resource identifiers in org/provider/resource/name format.
+def parse_resource_filters(incomplete: str) -> tuple[str | None, str | None]:
+    """Parse the provider and resource type a resource identifier completion lists by.
+
+    Args:
+        incomplete: Partial input in org/provider/resource/name format.
+
+    Returns:
+        The ``org/provider`` filter once the input has two slashes, else None,
+        and the resource type filter once it has three, else None.
+    """
+    slash_count = incomplete.count("/")
+
+    if slash_count < 2:
+        return None, None
+
+    if slash_count == 2:
+        organization, provider_name, _ = incomplete.split("/", 2)
+        return f"{organization}/{provider_name}", None
+
+    organization, provider_name, resource_type, _ = incomplete.split("/", 3)
+    return f"{organization}/{provider_name}", resource_type
+
+
+def build_resource_id_completions(resources: list[dict], incomplete: str) -> list[str]:
+    """Build the completions of the next segment of a resource identifier.
 
     Completion progresses through four levels based on slash count:
-    - No slash: complete organization names (appends trailing slash)
-    - One slash: complete provider names within the org (appends trailing slash)
-    - Two slashes: complete resource types for org/provider (appends trailing slash)
-    - Three slashes: complete resource instance names
+    - No slash: organization names, each with a trailing slash
+    - One slash: provider names within the organization, each with a trailing slash
+    - Two slashes: resource types of the provider, each with a trailing slash
+    - Three slashes: resource instance names
+
+    Args:
+        resources: Resources of the project, listed with the filters
+            :func:`parse_resource_filters` parses from ``incomplete``.
+        incomplete: Partial input in org/provider/resource/name format.
+
+    Returns:
+        Identifiers whose last segment starts with the input's last segment,
+        ignoring case: organizations, providers and resource types sorted and
+        unique, resource names in listed order.
+    """
+    slash_count = incomplete.count("/")
+
+    if slash_count == 0:
+        organizations = sorted({
+            resource["provider"].split("/")[0] for resource in resources if "/" in resource["provider"]
+        })
+        return [
+            f"{organization}/" for organization in organizations if organization.lower().startswith(incomplete.lower())
+        ]
+
+    if slash_count == 1:
+        organization, partial = incomplete.split("/", 1)
+        provider_names = sorted({
+            resource["provider"].split("/")[1]
+            for resource in resources
+            if "/" in resource["provider"] and resource["provider"].split("/")[0] == organization
+        })
+        return [
+            f"{organization}/{provider_name}/"
+            for provider_name in provider_names
+            if provider_name.lower().startswith(partial.lower())
+        ]
+
+    if slash_count == 2:
+        organization, provider_name, partial = incomplete.split("/", 2)
+        resource_types = sorted({resource["resource"] for resource in resources})
+        return [
+            f"{organization}/{provider_name}/{resource_type}/"
+            for resource_type in resource_types
+            if resource_type.lower().startswith(partial.lower())
+        ]
+
+    organization, provider_name, resource_type, partial_name = incomplete.split("/", 3)
+    return [
+        f"{organization}/{provider_name}/{resource_type}/{resource['name']}"
+        for resource in resources
+        if resource["name"].lower().startswith(partial_name.lower())
+    ]
+
+
+def completion_resource_ids(ctx: click.Context, incomplete: str):
+    """Progressively complete resource identifiers in org/provider/resource/name format.
 
     Args:
         ctx: Active Click context for resolving the selected project context.
         incomplete: Partial input to complete against available resources.
 
     Yields:
-        Resource identifier segments matching the incomplete input.
+        The completions of the input's next segment, as
+        :func:`build_resource_id_completions` describes; none when no client
+        or project resolves or the project's resources cannot be listed.
     """
     client = resolve_completion_client(ctx)
     if client is None:
@@ -80,67 +158,11 @@ def completion_resource_ids(ctx: click.Context, incomplete: str):
     if project_id is None:
         return
 
+    provider, resource_type = parse_resource_filters(incomplete)
+
     try:
-        project = client.project(project_id)
+        resources = client.project(project_id).list_resources(provider=provider, resource=resource_type)
     except Exception:
         return
 
-    slash_count = incomplete.count("/")
-
-    if slash_count == 0:
-        try:
-            resources = project.list_resources()
-        except Exception:
-            return
-
-        orgs = sorted({r["provider"].split("/")[0] for r in resources if "/" in r["provider"]})
-
-        for org in orgs:
-            if org.lower().startswith(incomplete.lower()):
-                yield org + "/"
-
-    elif slash_count == 1:
-        org, partial = incomplete.split("/", 1)
-
-        try:
-            resources = project.list_resources()
-        except Exception:
-            return
-
-        provider_names = sorted({
-            r["provider"].split("/")[1]
-            for r in resources
-            if "/" in r["provider"] and r["provider"].split("/")[0] == org
-        })
-
-        for provider_name in provider_names:
-            if provider_name.lower().startswith(partial.lower()):
-                yield f"{org}/{provider_name}/"
-
-    elif slash_count == 2:
-        org, provider_name, partial = incomplete.split("/", 2)
-        full_provider = f"{org}/{provider_name}"
-
-        try:
-            resources = project.list_resources(provider=full_provider)
-        except Exception:
-            return
-
-        types = sorted({r["resource"] for r in resources})
-
-        for resource_type in types:
-            if resource_type.lower().startswith(partial.lower()):
-                yield f"{full_provider}/{resource_type}/"
-
-    elif slash_count >= 3:
-        org, provider_name, resource_type, partial_name = incomplete.split("/", 3)
-        full_provider = f"{org}/{provider_name}"
-
-        try:
-            resources = project.list_resources(provider=full_provider, resource=resource_type)
-        except Exception:
-            return
-
-        for r in resources:
-            if r["name"].lower().startswith(partial_name.lower()):
-                yield f"{full_provider}/{resource_type}/{r['name']}"
+    yield from build_resource_id_completions(resources, incomplete)
