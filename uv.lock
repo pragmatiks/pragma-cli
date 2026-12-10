@@ -901,7 +901,7 @@ requires-dist = [
     { name = "click", specifier = ">=8.1.8" },
     { name = "copier", specifier = ">=9.0.0" },
     { name = "jsonschema", specifier = ">=4.25.1" },
-    { name = "pragmatiks-sdk", specifier = ">=38.1.2,<39" },
+    { name = "pragmatiks-sdk", specifier = ">=38.1.3,<39" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "rich", specifier = ">=13.9.0" },
     { name = "typer", specifier = ">=0.15.3" },
@@ -939,7 +939,7 @@ check = [
 
 [[package]]
 name = "pragmatiks-sdk"
-version = "38.1.2"
+version = "38.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -949,9 +949,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "structlog" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ff/4e/87acf1c4e942351f96562bac0b367791a10d217982dc3c2befb251b2bff8/pragmatiks_sdk-38.1.2.tar.gz", hash = "sha256:be72bbdc9f9997b365d503422434638185747b8873576d15b60b5bbe64e35a7b", size = 158634, upload-time = "2026-12-10T14:35:21.581Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/64/42e7bf88a51b2ce35c536956c5bfa96a871c7080bef4009ccfc55d47feab/pragmatiks_sdk-38.1.3.tar.gz", hash = "sha256:86a21d81b77aa672bd8ef088f351e0ba11f445a0a9c0c1b2a8e7d0312e87b77a", size = 159299, upload-time = "2026-12-10T14:43:25.788Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c5/ea/7e733cc0f0185d9dcc1776dadeeb127a6bee9e896e786f9f14031f123572/pragmatiks_sdk-38.1.2-py3-none-any.whl", hash = "sha256:e1e26c5e7f9f95388604ec073ff6e30a099e33eaf5ca9c11b870a00acf205caa", size = 191954, upload-time = "2026-12-10T14:35:19.898Z" },
+    { url = "https://files.pythonhosted.org/packages/78/50/c8952e6c1241aab534dcbf0450b41c01526648aac49641395eb1ebb74694/pragmatiks_sdk-38.1.3-py3-none-any.whl", hash = "sha256:dca8c6ed0e4f0470516a130396a91cf53aff144b969d2478e9f2ab7964536c7c", size = 192606, upload-time = "2026-12-10T14:43:24.279Z" },
 ]
 
 [[package]]
