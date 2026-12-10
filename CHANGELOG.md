@@ -1,5 +1,16 @@
 # Changelog
 
+## v20.0.5 (2026-12-10)
+
+### Fix
+
+- authenticate shell completion with the root --token and drop its unreachable missing-context branch (PRA-987)
+- **deps**: update pragmatiks-sdk to v38.1.2 (#212)
+
+### Refactor
+
+- extract the resource identifier completion filters and candidates into pure functions (PRA-987)
+
 ## v20.0.4 (2026-12-09)
 
 ### Fix
