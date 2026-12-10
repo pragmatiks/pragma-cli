@@ -36,7 +36,7 @@ run = [
 ]
 
 ["check:test-files"]
-description = "Fail when a file under tests is not a conftest.py or a test_<module>.py mirroring a source module, or a test file defines a class"
+description = "Fail when a file under tests or scripts/tests is not a conftest.py or a test_<module>.py mirroring a source module or script, a test file defines a class, or a script has no test file"
 extends = "bash"
 run = "python3 scripts/check_test_files.py"
 

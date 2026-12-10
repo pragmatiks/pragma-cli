@@ -3,7 +3,8 @@
 
 Reads a coverage data file written by one layer's run under
 ``pytest --cov --cov-context=test`` with branch coverage of the product
-packages, and compares the tests by the arcs their ``run`` phase covers.
+packages and the repository scripts, and compares the tests by the arcs
+their ``run`` phase covers.
 
 The verdict is a canonical elimination: tests are visited fewest arcs
 first, then by test id, and a test is flagged, and set aside, when every
@@ -16,8 +17,8 @@ Determinism contract:
       ids, never on execution order.
     * Only ``run`` contexts count, so fixture setup and teardown never make
       a test unique or redundant.
-    * Only the product packages are measured, so a test's own lines never
-      count.
+    * Only the product packages and the repository scripts are measured,
+      never a test file, so a test's own lines never count.
     * Imports happen at collection, outside every test context.
     * An integration test awaits or cancels every task it starts before it
       returns; a task left running would credit its arcs to the next test.
@@ -117,20 +118,23 @@ def format_test_summary(test_arcs: dict[str, frozenset[Arc]]) -> list[str]:
     ]
 
 
-def main() -> int:
+def main(arguments: list[str]) -> int:
     """Check one layer's coverage data for redundant tests.
+
+    Args:
+        arguments: The command-line arguments, without the program name.
 
     Returns:
         0 when every test covers an arc the kept tests do not, else 1.
     """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("coverage_file", help="Coverage data file of one layer's run.")
-    arguments = parser.parse_args()
+    options = parser.parse_args(arguments)
 
-    test_arcs = read_test_arcs(arguments.coverage_file)
+    test_arcs = read_test_arcs(options.coverage_file)
 
     if not test_arcs:
-        print(f"{arguments.coverage_file} holds no test context; run pytest with --cov-context=test.", file=sys.stderr)
+        print(f"{options.coverage_file} holds no test context; run pytest with --cov-context=test.", file=sys.stderr)
         return 1
 
     for line in format_test_summary(test_arcs):
@@ -145,8 +149,11 @@ def main() -> int:
             file=sys.stderr,
         )
 
-    return 1 if redundant else 0
+    if redundant:
+        return 1
+
+    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
